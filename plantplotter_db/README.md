@@ -1,32 +1,45 @@
 # Plant Plotter Database
 
-This directory contains the MySQL setup files for Plant Plotter.
-
-## Active Files
-
-- `plantPlotterSchema.sql` is the active schema for the current app.
-- `data_instance.sql` is the active seed/demo data file.
-
-The current app uses the `garden_plotter` database.
+Plant Plotter uses standard PostgreSQL through the Express API. The disposable validation target is PostgreSQL 16. The only active SQL files are `plantPlotterSchema.sql` and `data_instance.sql`.
 
 ## Fresh Installation
 
-Use MySQL 8 with an empty `garden_plotter` database (or let the schema create it). From this directory, run the active schema first, then the local/demo seed file:
+Use a new, empty UTF-8 database. The database owner needs permission to create tables, indexes, functions and triggers. From the repository root, run the following in PowerShell or a POSIX shell. Substitute your local role and skip the first command if you already created the database.
 
 ```sh
-mysql -u <user> -p < plantPlotterSchema.sql
-mysql -u <user> -p < data_instance.sql
+createdb -h localhost -U garden_user -E UTF8 garden_plotter
+psql -X -v ON_ERROR_STOP=1 -h localhost -U garden_user -d garden_plotter -f plantplotter_db/plantPlotterSchema.sql
+psql -X -v ON_ERROR_STOP=1 -h localhost -U garden_user -d garden_plotter -f plantplotter_db/data_instance.sql
 ```
 
-These redirection commands work in shells such as Bash and Command Prompt. In PowerShell, start `mysql -u <user> -p` from this directory, then run `SOURCE plantPlotterSchema.sql;` followed by `SOURCE data_instance.sql;` at the MySQL prompt.
+Use a password prompt or a protected password file. Fresh installations must skip all upgrade migrations. Both scripts run in transactions. Stop on any error and investigate before retrying. The schema creates all nine tables, including signup limits, verification attempts and session-version fields. The seed supplies both the shared catalogue and the demo. Skip it only for a deliberately empty installation. Never rerun either file against a populated database.
 
-The active schema uses `CREATE DATABASE IF NOT EXISTS garden_plotter;` and selects it with `USE garden_plotter;`. It contains the current password-reset fields and token index, session version, task notes, expanded task types, recurrence constraint, and performance indexes. **Fresh installations must skip all upgrade migrations.** No historical migration is needed to start the current backend.
+The seed contains 103 catalogue entries and one demo user, `demo@plantplotter.com`, with ID 1 and unset preferences. It assigns explicit IDs to five gardens, 65 planted items, 23 tasks and 40 activities, then advances all five identity sequences. Use the [published demo credentials](../README.md#demo) to verify login. The restore command reads literal showcase rows from this same seed. Keep one literal INSERT per table and use doubled single quotes for apostrophes.
 
-The seed file also selects `garden_plotter`. It includes a demo user, sample gardens, plant library data, tasks, and activities. It is optional for an empty installation and intended for local/demo setup only. Run it once after the schema; it uses fixed IDs and is not an upgrade or a repeatable data refresh.
+## Connection settings
 
-The only seeded account is `demo@plantplotter.com`, explicitly assigned user ID `1`. All five showcase gardens, their 65 planted items, 23 tasks, and 40 activities belong to that account. No admin/test personas are required. Account preferences remain SQL `NULL`: account-wide settings are not implemented, and current garden/planner controls operate independently. Demo login credentials are documented in the [root README](../README.md#demo).
+Copy the [backend template](../plantplotter_backend/.env.example) into the backend workspace as `.env` for local development. Set a private `JWT_SECRET` and configure these server-only variables.
 
-The schema does not drop existing data, but its `CREATE TABLE` statements are not an upgrade procedure and will fail on existing tables. Do not rerun the base schema or demo seed against an existing deployment. Configure the backend's `DB_NAME=garden_plotter` and other connection settings using the [backend environment template](../plantplotter_backend/.env.example).
+| Setting | Purpose |
+| --- | --- |
+| `DB_HOST`, `DB_PORT` | Database hostname and port (5432 by default) |
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Database name, login role and password |
+| `DB_CONNECTION_LIMIT` | Active connections per API process (10 by default) |
+| `DB_QUEUE_LIMIT` | Maximum pending acquisitions per pool (50 by default), shared by queries and transactions |
+| `DB_CONNECT_TIMEOUT_MS`, `DB_IDLE_TIMEOUT_MS` | Acquisition timeout (30000) and idle connection lifetime (60000) |
+| `DB_SSL`, `DB_SSL_REJECT_UNAUTHORIZED` | Both must be true in production. Plain connections are for local development only. |
+| `DB_SSL_CA_PATH` | Optional path to a trusted PEM CA file. Leave empty to use the Node trust store. |
+
+Budget connections across all API instances and leave capacity for maintenance. Excess requests receive HTTP 503 with a retry delay. Use a standard PostgreSQL host and the individual settings above. A connection URL is unnecessary.
+
+## Hosted cutover
+
+1. Use an empty hosted PostgreSQL database. Neon is the preferred example. Confirm the selected plan's current free allowance, connection limits and suspension policy before use. Choose a direct database hostname for setup and restore. Keep the provider credentials in a secret manager.
+2. Use the hosted database, role, host and port in the two `psql` commands above. Require `sslmode=verify-full` and a trusted CA via the PostgreSQL client settings. With a managed SQL console, run each complete file in order against the selected empty database. Check the seed counts before enabling writes.
+3. Pause traffic and drain old API instances. Record the previous release and database configuration securely. There is no historical account import. **Rotate `JWT_SECRET` before serving any request against reused IDs.** Set the same fresh secret on every new instance. A previous token can otherwise match a newly allocated ID and session version. Existing sessions and pending verification attempts must start over.
+4. On Render, configure the new `DB_*` values with verified TLS, `NODE_ENV=production`, the canonical frontend and reset URLs, and provider email delivery. Keep secrets out of Git and frontend variables. Start only the matching PostgreSQL API release.
+5. Verify the [security requirements](../SECURITY.md), TLS, cookie behavior, real signup/reset delivery, rejection of old cookies, demo access, isolated account writes and recovery after idle time. Reopen traffic after the checks pass.
+6. If verification fails, keep traffic paused. Preserve new data for investigation. Revert the API and database together only if a compatible previous database is still available. Use a fresh signing secret even on rollback. Otherwise repair the new installation before reopening. Never point an old API at the PostgreSQL database.
 
 ## Restore the shared demo
 
@@ -37,13 +50,12 @@ or before a recruiter review:
 npm run demo:restore --workspace=plantplotter_backend
 ```
 
-This is a Node command, not a SQL file to run in Workbench. It uses the backend's
+This Node command uses the backend's
 database environment variables, filling missing values from
 `plantplotter_backend/.env`. Existing environment variables take precedence.
 Check that those settings target the intended database; the command prints its
 host and database name. Production uses the backend's existing verified-TLS
-settings. The current schema, including #120's showcase-key migration, is required;
-this command makes no schema changes.
+settings. The current schema must already be installed.
 
 **The command replaces all of the shared demo account's gardens, plants, tasks,
 and activities, including visitor-created records.** Back up first and run during
@@ -54,10 +66,8 @@ It does not execute the seed SQL or change accounts, passwords, normal-user data
 or the shared plant catalogue.
 
 Success prints `Restore committed: 5 gardens, 65 plants, 23 tasks, 40 activities.`
-The command commits or rolls back automatically and closes its connection; no
-Workbench `COMMIT` step is needed. On an error, inspect the reported problem before
-retrying. Missing/ambiguous/inactive demo identities, disabled foreign-key checks,
-non-InnoDB tables, and inconsistent tracker ownership are refused. Lock waits are
+The command commits or rolls back automatically and closes its connection; no further action is needed. On an error, inspect the reported problem before
+retrying. Missing/ambiguous/inactive demo identities, disabled or missing cascade constraints, and inconsistent tracker ownership are refused. Lock waits are
 limited to 10 seconds; finish other open transactions before trying again.
 
 The demo owner is resolved from the stored reserved email, not a fixed user ID.
@@ -76,7 +86,7 @@ reload open demo pages and reopen gardens from My Gardens after a restore.
   Confirm a separate normal user's gardens and tracker data are unchanged.
 
 The disposable validator (`node plantplotter_backend/scripts/validateFreshDatabase.js`)
-also executes this command against MySQL, including repeated restores, restoration
+also executes this command against PostgreSQL, including repeated restores, restoration
 after all demo gardens are deleted, insert-failure rollback, cross-owner refusal,
 normal-user preservation, and demo login/protection checks.
 
@@ -90,7 +100,7 @@ garden and placed-plant editing still belongs to each authenticated garden owner
 
 `users.role` and `idx_role` are retained for deployment compatibility. Application
 authentication, JWTs, and profile responses no longer read, write, or expose account
-roles. Older versioned cookies can still authenticate, but their role claims are ignored.
+roles. Role claims are ignored.
 The schema, demo seed, and database validation checks retain the legacy column until
 a separate cleanup is deployed.
 
@@ -100,48 +110,26 @@ fresh-install schema, seed, and validators together with that narrowly scoped
 migration. Do not apply a role-column drop as a pre-deployment migration or roll back
 to role-dependent application code after dropping it.
 
-### Existing upgrade migrations
+### Historical files
 
-These files remain available only for upgrading older databases. Back up the database and inspect its current definitions before applying the relevant files **before deploying the updated API**. Skip changes already present; do not run every SQL file in the directory. Each command below is run from this directory.
+These retained MySQL scripts are historical references only. PostgreSQL setup, validation and restore never run them.
 
-| Upgrade file | Apply when the existing database is missing | Repeat behavior |
-| --- | --- | --- |
-| `email_verification_migration.sql` | `pending_signups` and `signup_limits` | Creates missing tables; inspect existing definitions before reapplying. Does not modify users. |
-| `password_reset_migration.sql` | `users.reset_password_token_hash`, `users.reset_password_expires`, or `idx_users_reset_password_token_hash` | Checks names and adds only missing columns/index. |
-| `session_version_migration.sql` | `users.session_version` | Apply once; duplicate column otherwise. |
-| `task_notes_migration.sql` | `garden_tasks.notes` | Apply once; duplicate column otherwise. |
-| `demo_showcase_protection_migration.sql` | `demo_showcase_key` on gardens, tasks, and activities | Apply once; backfills original seed IDs owned by the stored demo identity. |
-| `task_type_options_migration.sql` | `treat` or `other` in `garden_tasks.task_type` | Reapplies the established enum; inspect any custom values first. |
-| `task_recurrence_migration.sql` | `chk_task_recurrence` | Apply once; duplicate constraint otherwise. Normalizes existing recurrence state. |
-| `performance_indexes.sql` | Any of its six named performance indexes | Checks index names and adds only missing indexes. Requires routine creation privileges. |
+- `demo_showcase_protection_migration.sql`
+- `email_verification_migration.sql`
+- `password_reset_migration.sql`
+- `performance_indexes.sql`
+- `session_version_migration.sql`
+- `task_notes_migration.sql`
+- `task_recurrence_migration.sql`
+- `task_type_options_migration.sql`
 
-Inspect `SHOW CREATE TABLE users;`, `SHOW CREATE TABLE garden_tasks;`, and `SHOW INDEX FROM <table>;` for the tables listed in `performance_indexes.sql`. Name checks in repeatable migrations do not repair an existing definition with the wrong type or indexed columns; review such differences separately.
+### Showcase deletion protection
+
+The schema enforces unique showcase keys per owner and allows multiple unkeyed records. The API uses the stored demo identity and key together. See [demo rules](../SECURITY.md#shared-demo-account).
 
 ### Email verification before account creation
 
-Apply `email_verification_migration.sql` to an existing database before deploying
-issue #129's API. Fresh installations already contain both tables and skip this
-migration. Back up first and inspect `SHOW CREATE TABLE pending_signups;` and
-`SHOW CREATE TABLE signup_limits;` if either exists: `IF NOT EXISTS` does not
-repair a mismatched definition. Both tables must use InnoDB.
-
-```sh
-mysql -u <user> -p garden_plotter < email_verification_migration.sql
-```
-
-The migration adds temporary signup attempts and shared sending/guessing budgets.
-It does not update existing users, `email_verified` values, passwords, or sessions.
-The legacy `users.email_verification_token` column remains unused. A pending email
-is not unique or reserved; only successful verification inserts into `users`, using
-its existing unique email constraint.
-
-Deploy the API with working `EMAIL_PROVIDER`, `EMAIL_FROM`, and provider credentials,
-then deploy the matching frontend in the same release window. Registration now
-returns pending verification instead of an authenticated user; an older frontend
-cannot finish the new flow. Keep a consistent `JWT_SECRET` across API instances.
-No new provider dependency or separate signing-secret configuration is required.
-Rolling back to the old API restores unverified registration and is a product/security
-rollback; do not drop the new tables while any verification API instance is running.
+The schema includes pending signups and shared rate limits. A verified user is created only after successful code verification. All API instances must use the same signing secret.
 
 Abandoned attempts expire after 24 hours. Signup starts remove at most 100 expired
 attempts and 100 expired limit rows per request, using indexed expiry columns.
@@ -159,92 +147,7 @@ An already-failed attempt requires a resend; changing configuration does not
 reactivate its code. Console mode is refused outside explicit development mode.
 Production uses `SIGNUP_EMAIL_MODE=email` (the default) and configured email delivery.
 
-Run the disposable validator below to exercise fresh/upgrade parity, account/session
-preservation, mocked email delivery, real MySQL concurrent guesses/verification,
-resend races, duplicate emails, and transaction rollback. Its explicit test-process
-email fixture passes signup messages over IPC; it does not contact Resend or log
-verification codes. Verify real inbox delivery separately in a configured test
-environment. See [verification security](../SECURITY.md#new-account-email-verification)
-for exact limits and retry behavior.
-
-### Showcase deletion protection
-
-For existing installations using the original seed IDs, apply before deploying
-the updated API:
-
-```sh
-mysql -u <user> -p garden_plotter < demo_showcase_protection_migration.sql
-```
-
-Fresh installations already include these columns and keys; skip the migration.
-Back up and inspect the existing data first. The migration adds nullable
-`demo_showcase_key` columns and a unique `(user_id, demo_showcase_key)` index to
-`gardens`, `garden_tasks`, and `garden_activities`. It marks only rows owned by
-the stored `demo@plantplotter.com` identity (case/outer whitespace normalized),
-using the original seed IDs: gardens 1–5, tasks 1–23, activities 1–40. It does not
-assume the demo user's ID is 1 and does not modify normal users' record values.
-Existing timestamps are preserved. This is a one-time migration; inspect partial
-application before retrying because MySQL DDL commits independently.
-
-The keys are `garden-<seed ID>`, `task-<seed ID>`, and `activity-<seed ID>`.
-Names, content, and database IDs can change without changing these keys. The API
-never accepts keys from clients; new records and recurring follow-ups remain
-unmarked and deletable. All seeded gardens/tasks/activities are protected from
-deletion; planner changes, record edits, and task status changes remain allowed.
-
-If a deployment imported the seed under different record IDs, an operator must
-map its actual showcase records to these keys before enabling protection. The
-migration cannot infer that mapping from editable names or reconstruct deleted
-data. Check the protected demo has 5 keyed gardens, 23 keyed tasks, and 40 keyed
-activities; investigate any shortfall rather than applying the broad seed again.
-
-The [manual restore command](#restore-the-shared-demo) restores canonical keys
-alongside content under the stored demo owner, allocating new record IDs.
-It remains available because deletion protection applies to application API
-requests; permitted edits can still cause shared-data drift.
-
-For older password-reset schemas:
-
-```sh
-mysql -u <user> -p garden_plotter < password_reset_migration.sql
-```
-
-The current fields are nullable `reset_password_token_hash VARCHAR(255)` and `reset_password_expires DATETIME`. The obsolete `password_reset_token` and `password_reset_expires` fields are not used by the backend and are omitted from fresh installations. The upgrade preserves any legacy fields and data; it does not copy old tokens into the current hashed-token field.
-
-For password-reset session revocation:
-
-```sh
-mysql -u <user> -p garden_plotter < session_version_migration.sql
-```
-
-Existing users receive version `0`; each successful password reset increments it atomically with the password change. No seed data or environment-variable changes are required. The current password-reset columns above must also be present.
-
-Verify that `SHOW COLUMNS FROM users LIKE 'session_version';` reports `int unsigned`, `Null: NO`, and default `0`. Deploy the updated API across all instances after the migration. Existing authentication cookies without a version will require users to sign in once. Never reset or decrement stored versions, since doing so could revalidate older cookies. See [session behavior](../SECURITY.md#password-reset).
-
-For task notes:
-
-```sh
-mysql -u <user> -p garden_plotter < task_notes_migration.sql
-```
-
-Existing tasks receive `NULL` notes; no other task data changes. The notes column explicitly uses `utf8mb4` to support Unicode and emoji even when the existing table has an older default character set.
-
-Task notes are optional, with a 2,000-character limit enforced by both the editor and API using JavaScript/native input length (UTF-16 code units; some emoji count as two). Nonempty text, including whitespace and line breaks, is preserved. Empty strings and explicit `null` clear notes to SQL `NULL`; an omitted field on update preserves existing notes for older clients. Status-only completion preserves notes and copies them to the next recurring occurrence.
-
-For expanded task types and recurring task support, apply only the missing changes:
-
-```sh
-mysql -u <user> -p garden_plotter < task_type_options_migration.sql
-mysql -u <user> -p garden_plotter < task_recurrence_migration.sql
-```
-
-This migration preserves the supported `daily`, `every-2-days`, `weekly`, and `monthly` patterns, repairs their recurring flag, and adds the recurrence integrity constraint. It intentionally fails if an unknown pattern exists so that value can be reviewed instead of silently discarded.
-
-For performance indexes:
-
-```sh
-mysql -u <user> -p garden_plotter < performance_indexes.sql
-```
+See [verification security](../SECURITY.md#new-account-email-verification) for expiry and retry behavior.
 
 ## Validation
 
@@ -254,13 +157,13 @@ From the repository root, run the backend suite, including static schema and set
 npm test --workspace=plantplotter_backend
 ```
 
-With Docker running, validate the SQL and authentication paths against disposable MySQL 8.4:
+With Docker running, validate the SQL and authentication paths against disposable PostgreSQL 16:
 
 ```sh
 node plantplotter_backend/scripts/validateFreshDatabase.js
 ```
 
-This check creates an isolated container, imports only the active schema and seed, and starts the backend with temporary local settings. It verifies the documented demo login, unset preferences, and populated garden/planner/tracker API data, then exercises pending signup, code verification, login, reset-token persistence/consumption, session revocation, and invalid/reused reset links. It captures the development reset link locally without sending email. It also checks upgrades from a representative older schema and reruns the migrations documented as repeatable. The container is removed afterward; no existing database or local environment file is used.
+This check creates an isolated container, imports only the active schema and seed, and starts the backend with temporary local settings. It verifies the documented demo login, unset preferences, and populated garden/planner/tracker API data, then exercises pending signup, code verification, login, reset-token persistence/consumption, session revocation, and invalid/reused reset links. It captures the development reset link locally without sending email. It also exercises queue saturation, database constraints, concurrent auth requests, date handling, recurrence and injected failures during signup, planner saves and restore. The validator uses its own loopback port, generated database credentials and a temporary API process. CI runs the same command. The disposable container is removed afterward.
 
 For manual demo validation, sign in with the documented demo account after a fresh schema and seed import. Confirm all five showcase gardens are listed, open each planner to see its saved plants, and switch between gardens in Tracker to inspect tasks and activity history. Seed dates are fixed historical examples, so look in overdue/completed tasks and the matching historical calendar months rather than expecting activity today. Confirm Account Settings shows the protected demo profile without Preferences, save, or account-deletion controls.
 

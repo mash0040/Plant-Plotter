@@ -1,20 +1,20 @@
-// Called only by validateFreshDatabase.js inside its disposable MySQL container.
+// Called only by validateFreshDatabase.js inside its disposable PostgreSQL container.
 const assert = require('node:assert/strict');
 const { loadDemoSeed } = require('../utils/demoSeedData');
 
 module.exports = async function validateDemoRestore(db, request, runRestore) {
-  await db.query('USE garden_plotter');
   const seed = loadDemoSeed();
-  const [[originalDemo]] = await db.query('SELECT password_hash FROM users WHERE id = 1');
+  const { rows: [originalDemo] } = await db.query('SELECT password_hash FROM users WHERE id = 1');
   // Normal users now own the original seed IDs. The new demo ID must be discovered.
   await db.query("UPDATE users SET email = 'original-owner@example.com' WHERE id = 1");
-  await db.execute('INSERT INTO users (id, username, email, password_hash, is_active) VALUES (7, ?, ?, ?, TRUE)',
+  await db.query('INSERT INTO users (id, username, email, password_hash, is_active) VALUES (7, $1, $2, $3, TRUE)',
     ['Demo User', 'demo@plantplotter.com', originalDemo.password_hash]);
 
+  await db.query("SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users");
   const allRows = async () => {
     const result = {};
     for (const table of ['users', 'user_sessions', 'plant_library', 'gardens', 'planted_items', 'garden_tasks', 'garden_activities']) {
-      result[table] = (await db.query(`SELECT * FROM ${table} ORDER BY id`))[0];
+      result[table] = (await db.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
     }
     return result;
   };
@@ -30,16 +30,16 @@ module.exports = async function validateDemoRestore(db, request, runRestore) {
     };
   };
   const addTemporaryData = async () => {
-    const [garden] = await db.query("INSERT INTO gardens (user_id, name, width, height) VALUES (7, 'Visitor experiment', 4, 4)");
-    await db.execute("INSERT INTO planted_items (garden_id, plant_id, plant_name, x_position, y_position) VALUES (?, 'basil', 'Changed basil', 1, 1)", [garden.insertId]);
-    await db.execute("INSERT INTO garden_tasks (user_id, garden_id, title, task_type, due_date) VALUES (7, ?, 'Visitor task', 'water', '2026-09-15')", [garden.insertId]);
-    await db.execute("INSERT INTO garden_activities (user_id, garden_id, activity_type, activity_date) VALUES (7, ?, 'watered', '2026-09-15')", [garden.insertId]);
+    const garden = await db.query("INSERT INTO gardens (user_id, name, width, height) VALUES (7, 'Visitor experiment', 4, 4) RETURNING id");
+    await db.query("INSERT INTO planted_items (garden_id, plant_id, plant_name, x_position, y_position) VALUES ($1, 'basil', 'Changed basil', 1, 1)", [garden.rows[0].id]);
+    await db.query("INSERT INTO garden_tasks (user_id, garden_id, title, task_type, due_date) VALUES (7, $1, 'Visitor task', 'water', '2026-09-15')", [garden.rows[0].id]);
+    await db.query("INSERT INTO garden_activities (user_id, garden_id, activity_type, activity_date) VALUES (7, $1, 'watered', '2026-09-15')", [garden.rows[0].id]);
   };
   const assertCanonical = async () => {
-    const gardens = (await db.query('SELECT * FROM gardens WHERE user_id = 7'))[0];
+    const gardens = (await db.query('SELECT * FROM gardens WHERE user_id = 7')).rows;
     const gardenMap = new Map(gardens.map(row => [row.id, Number(row.demo_showcase_key.split('-')[1])]));
     for (const [table, expected] of Object.entries(seed)) {
-      const [rows] = table === 'planted_items'
+      const { rows } = table === 'planted_items'
         ? await db.query('SELECT plant.* FROM planted_items plant JOIN gardens garden ON garden.id = plant.garden_id WHERE garden.user_id = 7')
         : await db.query(`SELECT * FROM ${table} WHERE user_id = 7`);
       const normalize = row => Object.fromEntries(Object.keys(expected[0]).filter(key => key !== 'id').map(key => {
@@ -73,26 +73,34 @@ module.exports = async function validateDemoRestore(db, request, runRestore) {
   assert.deepEqual(await unchangedRows(), unaffected);
 
   // A real SQL failure after deletion must restore every old row, including IDs/times.
-  await db.query("CREATE TRIGGER reject_demo_restore BEFORE INSERT ON garden_tasks FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Injected restore failure'");
+  await db.query("ALTER TABLE garden_tasks ADD CONSTRAINT reject_demo_restore CHECK (user_id <> 7) NOT VALID");
   const beforeFailure = await allRows();
   await runRestore(1);
   assert.deepEqual(await allRows(), beforeFailure, 'Failed restore must roll back all data changes');
-  await db.query('DROP TRIGGER reject_demo_restore');
-  const [[transactions]] = await db.query('SELECT COUNT(*) AS count FROM information_schema.innodb_trx');
+  await db.query('ALTER TABLE garden_tasks DROP CONSTRAINT reject_demo_restore');
+  const { rows: [transactions] } = await db.query("SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'");
   assert.equal(transactions.count, 0, 'Restore must not leave an open transaction');
 
-  const [[demoGarden]] = await db.query('SELECT id FROM gardens WHERE user_id = 7 LIMIT 1');
-  const [foreignTask] = await db.execute("INSERT INTO garden_tasks (user_id, garden_id, title, task_type, due_date) VALUES (1, ?, 'Foreign owner', 'water', '2026-09-15')", [demoGarden.id]);
+  const { rows: [demoGarden] } = await db.query('SELECT id FROM gardens WHERE user_id = 7 LIMIT 1');
+  const foreignTask = await db.query("INSERT INTO garden_tasks (user_id, garden_id, title, task_type, due_date) VALUES (1, $1, 'Foreign owner', 'water', '2026-09-15') RETURNING id", [demoGarden.id]);
   const inconsistent = await allRows();
   await runRestore(1);
   assert.deepEqual(await allRows(), inconsistent, 'Cross-owner data must be refused without cascade deletion');
-  await db.execute('DELETE FROM garden_tasks WHERE id = ?', [foreignTask.insertId]);
+  await db.query('DELETE FROM garden_tasks WHERE id = $1', [foreignTask.rows[0].id]);
 
   await db.query("UPDATE users SET email = 'missing-demo@example.com' WHERE id = 7");
   const missingOwner = await allRows();
   await runRestore(1);
   assert.deepEqual(await allRows(), missingOwner, 'Missing demo must not create or alter an account');
   await db.query("UPDATE users SET email = 'demo@plantplotter.com' WHERE id = 7");
+  const beforeDisabled = await allRows();
+  await db.query('ALTER TABLE garden_tasks DISABLE TRIGGER ALL');
+  try {
+    await runRestore(1);
+    assert.deepEqual(await allRows(), beforeDisabled, 'Disabled foreign keys must block restore');
+  } finally {
+    await db.query('ALTER TABLE garden_tasks ENABLE TRIGGER ALL');
+  }
   const beforeEmptyRestore = await unchangedRows();
   await db.query('DELETE FROM gardens WHERE user_id = 7');
   await runRestore();

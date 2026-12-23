@@ -30,6 +30,9 @@ jobs:
       - name: Run backend tests
         run: npm test --workspace=plantplotter_backend
 
+      - name: Validate disposable PostgreSQL installation and API
+        run: node plantplotter_backend/scripts/validateFreshDatabase.js
+
       - name: Run frontend tests
         run: npm test --workspace=plantplotter
 

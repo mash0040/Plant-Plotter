@@ -7,7 +7,7 @@ const { clearAuthCookie } = require('../utils/authCookie');
 // Run after authentication and before any account-level mutation or transaction.
 module.exports = async (req, res, next) => {
   try {
-    const [users] = await db.execute('SELECT id, email FROM users WHERE id = ?', [req.user.id]);
+    const { rows: users } = await db.query('SELECT id, email FROM users WHERE id = $1', [req.user.id]);
     if (users.length === 0) {
       if (req.method === 'DELETE') clearAuthCookie(res);
       return sendErrorResponse(res, 404, 'User not found', { code: 'USER_NOT_FOUND' });

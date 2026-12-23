@@ -10,9 +10,9 @@ process.env.NODE_ENV = 'development';
 // Exercise the real HTTP/authentication path and assert SQL-bound values without a live database.
 let steps;
 let calls;
-const execute = async (sql, params) => {
+const query = async (sql, params) => {
   // Business-query counts below exclude the authentication lookup.
-  if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') return [[{ session_version: 0 }]];
+  if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') return { rows: [{ session_version: 0 }] };
   calls += 1;
   const step = steps.shift();
   assert.ok(step, `Unexpected SQL: ${sql}`);
@@ -20,11 +20,10 @@ const execute = async (sql, params) => {
 };
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute,
-  getConnection: async () => {
+  query,
+  connect: async () => {
     calls += 1;
-    return { execute, beginTransaction: async () => {}, commit: async () => {},
-      rollback: async () => {}, release: () => {} };
+    return { query: (sql, params) => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql) ? undefined : query(sql, params), release: () => {} };
   }
 } };
 const taskRouter = require('../routes/task');
@@ -57,10 +56,10 @@ const request = async (method, body) => {
   return { status: response.status, body: await response.json() };
 };
 const selectTask = task => (sql, params) => {
-  assert.match(sql, /SELECT \* FROM garden_tasks WHERE id = \? AND user_id = \?/);
+  assert.match(sql, /SELECT \* FROM garden_tasks WHERE id = \$\d+ AND user_id = \$\d+/);
   assert.equal(String(params[0]), '16');
   assert.equal(params[1], 12);
-  return [[task]];
+  return { rows: [task] };
 };
 
 for (const method of ['POST', 'PUT']) {
@@ -110,25 +109,25 @@ for (const method of ['POST', 'PUT']) {
       if (method === 'POST') {
         steps = [
           (sql, params) => {
-            assert.equal(sql, 'SELECT id FROM gardens WHERE id = ? AND user_id = ?');
+            assert.equal(sql, 'SELECT id FROM gardens WHERE id = $1 AND user_id = $2');
             assert.deepEqual(params, [1, 12]);
-            return [[{ id: 1 }]];
+            return { rows: [{ id: 1 }] };
           },
           (sql, params) => {
             assert.match(sql, /INSERT INTO garden_tasks/);
             assert.deepEqual(params, [12, 1, task.title, task.description, task.due_date, 'low', task.plant_name,
               saved.task_type, 120, true, task.recurring_pattern, null]);
-            return [{ insertId: 16 }];
+            return { rows: [{ id: 16 }], rowCount: 1 };
           },
           selectTask(saved)
         ];
       } else {
         steps = [selectTask(task), (sql, params) => {
           assert.match(sql, /UPDATE garden_tasks/);
-          assert.match(sql, /WHERE id = \? AND user_id = \?/);
+          assert.match(sql, /WHERE id = \$\d+ AND user_id = \$\d+/);
           assert.deepEqual(params, [task.title, task.description, task.due_date, 'low', 'pending', task.plant_name,
             saved.task_type, 120, true, task.recurring_pattern, null, '16', 12]);
-          return [{ affectedRows: 1 }];
+          return { rowCount: 1 };
         }, selectTask(saved)];
       }
       const response = await request(method, task);
@@ -145,4 +144,14 @@ test('POST identifies only the missing garden in plain language', async () => {
   assert.deepEqual(response.body, { message: 'Select a garden.', code: 'VALIDATION_ERROR',
     errors: { garden_id: 'Select a garden.' } });
   assert.equal(calls, 0);
+});
+
+test('POST rejects malformed garden IDs before ownership or write queries', async () => {
+  for (const garden_id of ['1abc', '1e2', ' 1 ', 1.2, '2147483648', true, [1], { id: 1 }]) {
+    const response = await request('POST', { ...soilTask, garden_id });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.code, 'VALIDATION_ERROR');
+    assert.equal(response.body.errors.garden_id, 'Select a garden.');
+    assert.equal(calls, 0);
+  }
 });

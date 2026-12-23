@@ -1,5 +1,5 @@
 const path = require('node:path');
-const mysql = require('mysql2/promise');
+const { createDatabasePool } = require('../config/databasePool');
 const { buildDatabasePoolConfig } = require('../config/databasePoolConfig');
 const { restoreDemoData } = require('../services/demoRestoreService');
 
@@ -10,12 +10,15 @@ async function main(args = process.argv.slice(2)) {
     return;
   }
   if (args.length) throw new Error('Unknown restore argument. Use --help for usage.');
-  require('dotenv').config({ path: path.resolve(__dirname, '../.env'), quiet: true });
+  // The disposable validator supplies its entire database configuration.
+  if (process.env.NODE_ENV !== 'test') {
+    require('dotenv').config({ path: path.resolve(__dirname, '../.env'), quiet: true });
+  }
   for (const name of ['DB_HOST', 'DB_USER', 'DB_NAME']) {
     if (!process.env[name]?.trim()) throw new Error(`${name} must be configured before running the restore.`);
   }
   const config = buildDatabasePoolConfig();
-  const pool = mysql.createPool({ ...config, connectionLimit: 1, maxIdle: 1 });
+  const pool = createDatabasePool({ ...config, max: 1 });
   try {
     console.log(`Restoring shared demo data in ${config.database} on ${config.host}:${config.port}...`);
     const counts = await restoreDemoData(pool);

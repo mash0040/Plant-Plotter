@@ -1,7 +1,7 @@
 -- Local/demo seed: run once after the schema on a fresh installation.
 -- All sample gardens belong to the single demo user with explicit ID 1.
 -- Account preferences remain unset until account-wide settings are implemented.
-USE garden_plotter;
+BEGIN;
 
 INSERT INTO users (id, username, email, password_hash, role, is_active, email_verified)
 VALUES (
@@ -271,7 +271,7 @@ INSERT INTO plant_library (id, name, emoji, size, category, description, spacing
 ('alyssum', 'Sweet Alyssum', '⚪', 1, 'flowers', 'Tiny white ground-cover flower', 6, 'Full Sun', 'Moderate', 50, 'Easy', 
  '["lettuce"]', '[]'),
 
-('baby_breath', 'Baby\'s Breath', '🤍', 1, 'flowers', 'Delicate white filler flower', 8, 'Full Sun', 'Low', 80, 'Easy', 
+('baby_breath', 'Baby''s Breath', '🤍', 1, 'flowers', 'Delicate white filler flower', 8, 'Full Sun', 'Low', 80, 'Easy',
  '[]', '[]'),
 
 ('bee_balm', 'Bee Balm', '🌺', 1, 'flowers', 'Red pollinator-attracting flower', 12, 'Full Sun', 'Moderate', 90, 'Medium', 
@@ -537,3 +537,11 @@ INSERT INTO garden_tasks (demo_showcase_key, id, garden_id, user_id, title, desc
 ('task-22', 22, 3, 1, 'Harvest fresh herbs', 'Picked herbs for dinner', 'Basil, Parsley', 'harvest', 'completed', 'medium', '2025-07-22', 15, FALSE, NULL),
 ('task-23', 23, 2, 1, 'Berry bush maintenance', 'Pruned and weeded around berry bushes', 'Berries', 'maintenance', 'completed', 'low', '2025-07-21', 75, FALSE, NULL);
 
+-- Explicit IDs do not advance identity sequences. Only run on a fresh database.
+SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
+SELECT setval(pg_get_serial_sequence('gardens', 'id'), max(id)) FROM gardens;
+SELECT setval(pg_get_serial_sequence('planted_items', 'id'), max(id)) FROM planted_items;
+SELECT setval(pg_get_serial_sequence('garden_tasks', 'id'), max(id)) FROM garden_tasks;
+SELECT setval(pg_get_serial_sequence('garden_activities', 'id'), max(id)) FROM garden_activities;
+
+COMMIT;

@@ -12,13 +12,13 @@ let acquisitions;
 let acquisitionError;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  async getConnection() {
+  async connect() {
     acquisitions += 1;
     if (acquisitionError) throw acquisitionError;
     return connection;
   },
-  async execute(sql) {
-    if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') return [[{ session_version: 0 }]];
+  async query(sql) {
+    if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') return { rows: [{ session_version: 0 }] };
     assert.fail('Replacement must use its transaction connection');
   }
 } };
@@ -52,7 +52,7 @@ const replacements = [
     plant_category: 'vegetables', x_position: 1, y_position: 2,
     planted_date: '2026-09-11', notes: 'First row' }
 ];
-const databaseError = (code = 'ER_TEST_FAILURE') => Object.assign(new Error('Simulated database failure'), { code });
+const databaseError = (code = 'XX000') => Object.assign(new Error('Simulated database failure'), { code });
 const previousGarden = { id: 4, name: 'Herbs', description: '', width: 10, height: 8,
   soil_type: 'Loamy', location: null, status: 'Planning' };
 const plannerGarden = { name: 'Kitchen garden', description: 'Expanded', width: 15, height: 12,
@@ -60,7 +60,7 @@ const plannerGarden = { name: 'Kitchen garden', description: 'Expanded', width: 
 
 // Stateful transaction double: SQL mutates a private working copy, commit publishes
 // it, and rollback discards it. This exercises the real service and HTTP route;
-// it does not replace manual verification against MySQL.
+// it does not replace manual verification against PostgreSQL.
 const transactionConnection = (options = {}) => {
   let persisted = structuredClone([...previousLayout, ...otherGardenLayout]);
   let pending;
@@ -81,43 +81,46 @@ const transactionConnection = (options = {}) => {
       pending = structuredClone(persisted);
       pendingGarden = structuredClone(persistedGarden);
     },
-    async execute(sql, params) {
-      assert.ok(pending, 'SQL must execute inside the transaction');
+    async query(sql, params) {
+      if (sql === 'BEGIN') return this.beginTransaction();
+      if (sql === 'COMMIT') return this.commit();
+      if (sql === 'ROLLBACK') return this.rollback();
+      assert.ok(pending, 'SQL must run inside the transaction');
       const normalized = sql.replace(/\s+/g, ' ').trim();
       if (normalized.startsWith('UPDATE gardens')) {
         events.push('metadata');
         failAt('metadata');
-        assert.equal(normalized, 'UPDATE gardens SET name = ?, description = ?, width = ?, height = ?, soil_type = ?, location = ?, status = ?, updated_at = NOW() WHERE id = ? AND user_id = ?');
+        assert.equal(normalized, 'UPDATE gardens SET name = $1, description = $2, width = $3, height = $4, soil_type = $5, location = $6, status = $7, updated_at = NOW() WHERE id = $8 AND user_id = $9');
         assert.deepEqual(params.slice(-2), ['4', 12]);
         const fields = ['name', 'description', 'width', 'height', 'soil_type', 'location', 'status'];
         Object.assign(pendingGarden, Object.fromEntries(fields.map((field, index) => [field, params[index]])));
-        return [{ affectedRows: 1 }];
+        return { rowCount: 1 };
       }
-      if (normalized === 'SELECT * FROM gardens WHERE id = ? AND user_id = ?') {
+      if (normalized === 'SELECT * FROM gardens WHERE id = $1 AND user_id = $2') {
         events.push('readback');
         failAt('readback');
-        return [[structuredClone(pendingGarden)]];
+        return { rows: [structuredClone(pendingGarden)] };
       }
-      if (normalized === 'SELECT id, email FROM users WHERE id = ?') {
+      if (normalized === 'SELECT id, email FROM users WHERE id = $1') {
         events.push('protection');
         failAt('protection');
-        return [[{ id: 12, email: 'demo@plantplotter.com' }]];
+        return { rows: [{ id: 12, email: 'demo@plantplotter.com' }] };
       }
       if (normalized.startsWith('SELECT')) {
         events.push('ownership');
-        assert.equal(normalized, 'SELECT id FROM gardens WHERE id = ? AND user_id = ? FOR UPDATE');
+        assert.equal(normalized, 'SELECT id FROM gardens WHERE id = $1 AND user_id = $2 FOR UPDATE');
         failAt('ownership');
-        return [String(params[0]) === '4' && params[1] === 12 ? [{ id: 4 }] : []];
+        return { rows: String(params[0]) === '4' && params[1] === 12 ? [{ id: 4 }] : [] };
       }
       if (normalized.startsWith('DELETE')) {
         events.push('delete');
-        assert.equal(normalized, 'DELETE FROM planted_items WHERE garden_id = ?');
+        assert.equal(normalized, 'DELETE FROM planted_items WHERE garden_id = $1');
         assert.equal(String(params[0]), '4');
         failAt('delete');
         pending = pending.filter(row => row.garden_id !== 4);
-        return [{ affectedRows: previousLayout.length }];
+        return { rowCount: previousLayout.length };
       }
-      assert.equal(normalized, 'INSERT INTO planted_items (garden_id, plant_id, plant_name, plant_emoji, plant_size, plant_category, x_position, y_position, planted_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())');
+      assert.equal(normalized, 'INSERT INTO planted_items (garden_id, plant_id, plant_name, plant_emoji, plant_size, plant_category, x_position, y_position, planted_date, notes, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW()) RETURNING id');
       inserts += 1;
       events.push(`insert:${inserts}`);
       failAt(`insert:${inserts}`);
@@ -125,7 +128,7 @@ const transactionConnection = (options = {}) => {
         'plant_category', 'x_position', 'y_position', 'planted_date', 'notes'];
       assert.equal(params.length, fields.length);
       pending.push(Object.fromEntries(fields.map((field, index) => [field, params[index]])));
-      return [{ insertId: 100 + inserts, affectedRows: 1 }];
+      return { rows: [{ id: 100 + inserts }], rowCount: 1 };
     },
     async commit() {
       events.push('commit');
@@ -139,8 +142,7 @@ const transactionConnection = (options = {}) => {
       if (options.rollbackError) throw options.rollbackError;
       pending = undefined;
     },
-    release() { events.push('release'); },
-    destroy() { events.push('destroy'); pending = undefined; }
+    release(discard) { events.push(discard ? 'destroy' : 'release'); pending = undefined; }
   };
 };
 

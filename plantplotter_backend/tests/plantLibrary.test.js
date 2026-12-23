@@ -15,17 +15,17 @@ const plants = [
 ];
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute: async (sql, params) => {
+  query: async (sql, params) => {
     queries.push({ sql, params });
-    if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') {
-      return [[{ session_version: 0 }]];
+    if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') {
+      return { rows: [{ session_version: 0 }] };
     }
-    assert.match(sql.trim(), /^SELECT /);
+    assert.match(sql.trim(), /^SELECT\s/);
     assert.match(sql, /FROM plant_library/);
     if (catalogueError) throw catalogueError;
-    if (params) return [plants.filter(plant => plant.id === params[0])];
-    assert.match(sql, /ORDER BY category, name/);
-    return [structuredClone(plants)];
+    if (params) return { rows: plants.filter(plant => plant.id === params[0]) };
+    assert.match(sql, /ORDER BY array_position\(ARRAY\['vegetables','herbs','fruits','flowers','other'\], category\), name/);
+    return { rows: structuredClone(plants) };
   }
 } };
 const plantLibraryRouter = require('../routes/plantLibrary');

@@ -2,7 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcrypt');
 process.env.JWT_SECRET = 'test-only-signup-key';
-const { createSignupService, codeVerifier, transaction } = require('../utils/signupService');
+const { transaction } = require('../utils/transaction');
+const { createSignupService, codeVerifier } = require('../utils/signupService');
 const signupDatabase = require('./helpers/signupDatabase');
 
 function fixture(options = {}) {
@@ -132,8 +133,10 @@ test('pending emails do not reserve accounts; duplicate account insertion preser
 
 test('transaction rollback failure destroys the connection instead of returning it to the pool', async () => {
   let destroyed = false;
-  const db = { getConnection: async () => ({ beginTransaction: async () => {}, rollback: async () => { throw Error('rollback'); },
-    destroy: () => { destroyed = true; }, release: () => assert.fail('Destroyed connection must not be released') }) };
+  const db = { connect: async () => ({
+    query: async sql => { if (sql === 'ROLLBACK') throw Error('rollback'); },
+    release: discard => { assert.equal(destroyed, false); destroyed = discard; }
+  }) };
   await assert.rejects(transaction(db, async () => { throw Error('operation'); }), /operation/);
   assert.equal(destroyed, true);
 });

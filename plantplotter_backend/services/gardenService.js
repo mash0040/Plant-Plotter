@@ -1,3 +1,4 @@
+const { transaction } = require('../utils/transaction');
 const db = require('../config/db.js');
 const { withDemoProtection } = require('../utils/demoDataProtection');
 const {
@@ -55,10 +56,10 @@ const groupPlantsByGardenId = (plantedItems = []) => {
 };
 
 const getGardensForUser = async (userId) => {
-  const [gardens] = await db.execute(
+  const { rows: gardens } = await db.query(
     `SELECT ${GARDEN_FIELDS}
      FROM gardens g
-     WHERE g.user_id = ?
+     WHERE g.user_id = $1
      ORDER BY g.updated_at DESC`,
     [userId]
   );
@@ -68,13 +69,12 @@ const getGardensForUser = async (userId) => {
   }
 
   const gardenIds = gardens.map((garden) => garden.id);
-  const placeholders = gardenIds.map(() => '?').join(',');
-  const [allPlantedItems] = await db.execute(
+  const { rows: allPlantedItems } = await db.query(
     `SELECT ${PLANTED_ITEM_FIELDS}
      FROM planted_items pi
-     WHERE pi.garden_id IN (${placeholders})
+     WHERE pi.garden_id = ANY($1::integer[])
      ORDER BY pi.garden_id, pi.created_at DESC`,
-    gardenIds
+    [gardenIds]
   );
 
   const plantsByGarden = groupPlantsByGardenId(allPlantedItems);
@@ -83,13 +83,13 @@ const getGardensForUser = async (userId) => {
 };
 
 const getGardenSummariesForUser = async (userId) => {
-  const [gardens] = await db.execute(
+  const { rows: gardens } = await db.query(
     `SELECT
       ${GARDEN_FIELDS},
       COUNT(pi.id) AS plant_count
      FROM gardens g
      LEFT JOIN planted_items pi ON pi.garden_id = g.id
-     WHERE g.user_id = ?
+     WHERE g.user_id = $1
      GROUP BY
       g.id,
       g.demo_showcase_key,
@@ -110,10 +110,10 @@ const getGardenSummariesForUser = async (userId) => {
 };
 
 const findGardenForUser = async (gardenId, userId) => {
-  const [gardens] = await db.execute(
+  const { rows: gardens } = await db.query(
     `SELECT ${GARDEN_FIELDS}
      FROM gardens g
-     WHERE g.id = ? AND g.user_id = ?`,
+     WHERE g.id = $1 AND g.user_id = $2`,
     [gardenId, userId]
   );
 
@@ -121,10 +121,10 @@ const findGardenForUser = async (gardenId, userId) => {
 };
 
 const getPlantedItemsForGarden = async (gardenId) => {
-  const [plantedItems] = await db.execute(
+  const { rows: plantedItems } = await db.query(
     `SELECT ${PLANTED_ITEM_FIELDS}
      FROM planted_items pi
-     WHERE pi.garden_id = ?
+     WHERE pi.garden_id = $1
      ORDER BY pi.created_at DESC`,
     [gardenId]
   );
@@ -149,10 +149,10 @@ const getTransformedPlantedItemsForGarden = async (gardenId, userId) => {
 };
 
 const createGardenForUser = async (userId, gardenData) => {
-  const [result] = await db.execute(
+  const result = await db.query(
     `INSERT INTO gardens
      (user_id, name, description, width, height, grid_size, soil_type, location, status, plant_count, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW()) RETURNING id`,
     [
       userId,
       gardenData.name,
@@ -167,20 +167,20 @@ const createGardenForUser = async (userId, gardenData) => {
     ]
   );
 
-  const [newGarden] = await db.execute(
-    'SELECT * FROM gardens WHERE id = ? AND user_id = ?',
-    [result.insertId, userId]
+  const { rows: newGarden } = await db.query(
+    'SELECT * FROM gardens WHERE id = $1 AND user_id = $2',
+    [result.rows[0].id, userId]
   );
 
   return transformCreatedGarden(await withDemoProtection(newGarden[0], userId));
 };
 
 const updateGardenMetadata = async (gardenId, userId, gardenData, connection = db) => {
-  await connection.execute(
+  await connection.query(
     `UPDATE gardens
-     SET name = ?, description = ?, width = ?, height = ?,
-         soil_type = ?, location = ?, status = ?, updated_at = NOW()
-     WHERE id = ? AND user_id = ?`,
+     SET name = $1, description = $2, width = $3, height = $4,
+         soil_type = $5, location = $6, status = $7, updated_at = NOW()
+     WHERE id = $8 AND user_id = $9`,
     [
       gardenData.name,
       gardenData.description,
@@ -201,8 +201,8 @@ const updateGardenForUser = async (gardenId, userId, gardenData) => {
 
   await updateGardenMetadata(gardenId, userId, gardenData);
 
-  const [updatedGarden] = await db.execute(
-    'SELECT * FROM gardens WHERE id = ? AND user_id = ?',
+  const { rows: updatedGarden } = await db.query(
+    'SELECT * FROM gardens WHERE id = $1 AND user_id = $2',
     [gardenId, userId]
   );
 
@@ -210,10 +210,10 @@ const updateGardenForUser = async (gardenId, userId, gardenData) => {
 };
 
 const insertPlantedItem = async (plantData, connection = db) => {
-  const [result] = await connection.execute(
+  const result = await connection.query(
     `INSERT INTO planted_items
      (garden_id, plant_id, plant_name, plant_emoji, plant_size, plant_category, x_position, y_position, planted_date, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW()) RETURNING id`,
     [
       plantData.garden_id,
       plantData.plant_id,
@@ -232,27 +232,22 @@ const insertPlantedItem = async (plantData, connection = db) => {
 };
 
 const saveGardenContents = async (gardenId, userId, plantedItems, gardenData) => {
-  const connection = await db.getConnection();
-  let connectionUsable = true;
-
-  try {
-    await connection.beginTransaction();
+  return transaction(db, async (connection, rollback) => {
     // Serialize replacements for this garden, including an initially empty layout.
-    const [gardens] = await connection.execute(
-      'SELECT id FROM gardens WHERE id = ? AND user_id = ? FOR UPDATE',
+    const { rows: gardens } = await connection.query(
+      'SELECT id FROM gardens WHERE id = $1 AND user_id = $2 FOR UPDATE',
       [gardenId, userId]
     );
     if (gardens.length === 0) {
-      await connection.rollback();
-      return null;
+      return rollback(null);
     }
 
     if (gardenData) {
       await updateGardenMetadata(gardenId, userId, gardenData, connection);
     }
 
-    await connection.execute(
-      'DELETE FROM planted_items WHERE garden_id = ?',
+    await connection.query(
+      'DELETE FROM planted_items WHERE garden_id = $1',
       [gardenId]
     );
 
@@ -267,8 +262,8 @@ const saveGardenContents = async (gardenId, userId, plantedItems, gardenData) =>
       totalPlants: plantedItems.length
     };
     if (gardenData) {
-      const [updatedGardens] = await connection.execute(
-        'SELECT * FROM gardens WHERE id = ? AND user_id = ?',
+      const { rows: updatedGardens } = await connection.query(
+        'SELECT * FROM gardens WHERE id = $1 AND user_id = $2',
         [gardenId, userId]
       );
       const garden = await withDemoProtection(updatedGardens[0], userId, connection);
@@ -276,23 +271,8 @@ const saveGardenContents = async (gardenId, userId, plantedItems, gardenData) =>
       result.message = 'Garden layout saved successfully';
     }
 
-    await connection.commit();
     return result;
-  } catch (error) {
-    try {
-      await connection.rollback();
-    } catch (rollbackError) {
-      // Never return a connection with an uncertain transaction to the pool.
-      connectionUsable = false;
-      connection.destroy();
-      console.error('Plant replacement rollback error:', rollbackError.message);
-    }
-    throw error;
-  } finally {
-    if (connectionUsable) {
-      connection.release();
-    }
-  }
+  });
 };
 
 const replacePlantedItemsForGarden = (gardenId, userId, plantedItems = []) => (
@@ -307,68 +287,47 @@ const clearPlantedItemsForGarden = async (gardenId, userId) => {
   const garden = await findGardenForUser(gardenId, userId);
   if (!garden) return null;
 
-  const [result] = await db.execute(
-    'DELETE FROM planted_items WHERE garden_id = ?',
+  const result = await db.query(
+    'DELETE FROM planted_items WHERE garden_id = $1',
     [gardenId]
   );
 
   return {
     message: 'Plants cleared successfully',
-    deletedCount: result.affectedRows
+    deletedCount: result.rowCount
   };
 };
 
 const deleteGardenForUser = async (gardenId, userId) => {
-  const connection = await db.getConnection();
-  let connectionUsable = true;
-
-  try {
-    await connection.beginTransaction();
+  return transaction(db, async (connection, rollback) => {
     // Share the planner replacement lock so saves and deletion cannot interleave.
-    const [gardens] = await connection.execute(
-      'SELECT id FROM gardens WHERE id = ? AND user_id = ? FOR UPDATE',
+    const { rows: gardens } = await connection.query(
+      'SELECT id FROM gardens WHERE id = $1 AND user_id = $2 FOR UPDATE',
       [gardenId, userId]
     );
     if (gardens.length === 0) {
-      await connection.rollback();
-      return null;
+      return rollback(null);
     }
 
     // Lock the current rows to keep the reported count accurate during plant edits.
-    const [plantedItems] = await connection.execute(
-      'SELECT id FROM planted_items WHERE garden_id = ? FOR UPDATE',
+    const { rows: plantedItems } = await connection.query(
+      'SELECT id FROM planted_items WHERE garden_id = $1 FOR UPDATE',
       [gardenId]
     );
     // Existing foreign keys cascade to planted items, tasks, and activities.
-    const [gardenDeleteResult] = await connection.execute(
-      'DELETE FROM gardens WHERE id = ? AND user_id = ?',
+    const gardenDeleteResult = await connection.query(
+      'DELETE FROM gardens WHERE id = $1 AND user_id = $2',
       [gardenId, userId]
     );
-    if (gardenDeleteResult.affectedRows === 0) {
-      await connection.rollback();
-      return null;
+    if (gardenDeleteResult.rowCount === 0) {
+      return rollback(null);
     }
 
-    await connection.commit();
     return {
       message: 'Garden deleted successfully',
       deletedPlants: plantedItems.length
     };
-  } catch (error) {
-    try {
-      await connection.rollback();
-    } catch (rollbackError) {
-      // Never return a connection with an uncertain transaction to the pool.
-      connectionUsable = false;
-      connection.destroy();
-      console.error('Garden deletion rollback error:', rollbackError.message);
-    }
-    throw error;
-  } finally {
-    if (connectionUsable) {
-      connection.release();
-    }
-  }
+  });
 };
 
 const addPlantToGarden = async (gardenId, userId, plantData) => {
@@ -377,9 +336,9 @@ const addPlantToGarden = async (gardenId, userId, plantData) => {
 
   const safePlant = buildSinglePlantData(gardenId, plantData);
   const result = await insertPlantedItem(safePlant);
-  const [newPlant] = await db.execute(
-    'SELECT * FROM planted_items WHERE id = ? AND garden_id = ?',
-    [result.insertId, gardenId]
+  const { rows: newPlant } = await db.query(
+    'SELECT * FROM planted_items WHERE id = $1 AND garden_id = $2',
+    [result.rows[0].id, gardenId]
   );
 
   if (newPlant.length === 0) {
@@ -393,10 +352,10 @@ const updatePlantInGarden = async (gardenId, plantId, userId, plantData) => {
   const garden = await findGardenForUser(gardenId, userId);
   if (!garden) return { gardenFound: false, plant: null };
 
-  const [result] = await db.execute(
+  const result = await db.query(
     `UPDATE planted_items
-     SET plant_name = ?, plant_emoji = ?, plant_size = ?, plant_category = ?, x_position = ?, y_position = ?, notes = ?, updated_at = NOW()
-     WHERE id = ? AND garden_id = ?`,
+     SET plant_name = $1, plant_emoji = $2, plant_size = $3, plant_category = $4, x_position = $5, y_position = $6, notes = $7, updated_at = NOW()
+     WHERE id = $8 AND garden_id = $9`,
     [
       plantData.plant_name,
       plantData.plant_emoji,
@@ -410,12 +369,12 @@ const updatePlantInGarden = async (gardenId, plantId, userId, plantData) => {
     ]
   );
 
-  if (result.affectedRows === 0) {
+  if (result.rowCount === 0) {
     return { gardenFound: true, plant: null };
   }
 
-  const [updatedPlant] = await db.execute(
-    'SELECT * FROM planted_items WHERE id = ? AND garden_id = ?',
+  const { rows: updatedPlant } = await db.query(
+    'SELECT * FROM planted_items WHERE id = $1 AND garden_id = $2',
     [plantId, gardenId]
   );
 
@@ -429,14 +388,14 @@ const removePlantFromGarden = async (gardenId, plantId, userId) => {
   const garden = await findGardenForUser(gardenId, userId);
   if (!garden) return { gardenFound: false, removed: false };
 
-  const [result] = await db.execute(
-    'DELETE FROM planted_items WHERE id = ? AND garden_id = ?',
+  const result = await db.query(
+    'DELETE FROM planted_items WHERE id = $1 AND garden_id = $2',
     [plantId, gardenId]
   );
 
   return {
     gardenFound: true,
-    removed: result.affectedRows > 0
+    removed: result.rowCount > 0
   };
 };
 

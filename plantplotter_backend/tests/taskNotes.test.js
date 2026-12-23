@@ -8,54 +8,53 @@ process.env.JWT_SECRET = 'test-only-task-notes-secret';
 process.env.NODE_ENV = 'development';
 
 // Real HTTP routes/authentication, with SQL contract assertions and in-memory rows.
-// This does not replace migration validation against a live MySQL database.
+// This does not replace migration validation against a live PostgreSQL database.
 let row;
 let calls;
 let failure;
-const execute = async (sql, params) => {
+const query = async (sql, params) => {
   // Business-query counts below exclude the authentication lookup.
-  if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') return [[{ session_version: 0 }]];
+  if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') return { rows: [{ session_version: 0 }] };
   calls += 1;
   if (failure) throw failure;
   if (sql.includes('SELECT id FROM gardens')) {
     assert.deepEqual(params, [4, 12]);
-    return [[{ id: 4 }]];
+    return { rows: [{ id: 4 }] };
   }
   if (sql.includes('INSERT INTO garden_tasks')) {
     assert.match(sql, /recurring_pattern,\s+notes, created_at/);
-    assert.equal((sql.match(/\?/g) || []).length, params.length);
+    assert.equal((sql.match(/\$\d+/g) || []).length, params.length);
     assert.equal(params.length, 12);
     assert.equal(params[0], 12);
     row = { ...task, id: 9, user_id: 12, notes: params[11] };
-    return [{ insertId: 9 }];
+    return { rows: [{ id: 9 }], rowCount: 1 };
   }
   if (sql.includes('UPDATE garden_tasks')) {
-    assert.match(sql, /recurring_pattern = \?, notes = \?, completed_at = NULL/);
-    assert.match(sql, /WHERE id = \? AND user_id = \?/);
-    assert.equal((sql.match(/\?/g) || []).length, params.length);
+    assert.match(sql, /recurring_pattern = \$\d+, notes = \$\d+, completed_at = NULL/);
+    assert.match(sql, /WHERE id = \$\d+ AND user_id = \$\d+/);
+    assert.equal((sql.match(/\$\d+/g) || []).length, params.length);
     assert.deepEqual(params.slice(-2), ['9', 12]);
     assert.equal(params.length, 13);
     row = { ...row, notes: params[10] };
-    return [{ affectedRows: 1 }];
+    return { rowCount: 1 };
   }
   if (sql.includes('SELECT t.*')) {
-    assert.match(sql, /WHERE t.user_id = \?/);
-    assert.match(sql, /AND t.garden_id = \?/);
+    assert.match(sql, /WHERE t.user_id = \$\d+/);
+    assert.match(sql, /AND t.garden_id = \$\d+/);
     assert.deepEqual(params, [12, '4']);
-    return [[{ ...row, garden_name: 'Patio' }]];
+    return { rows: [{ ...row, garden_name: 'Patio' }] };
   }
-  assert.match(sql, /SELECT \* FROM garden_tasks WHERE id = \? AND user_id = \?/);
+  assert.match(sql, /SELECT \* FROM garden_tasks WHERE id = \$\d+ AND user_id = \$\d+/);
   assert.equal(String(params[0]), '9');
   assert.equal(params[1], 12);
-  return [[{ ...row }]];
+  return { rows: [{ ...row }] };
 };
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute,
-  getConnection: async () => {
+  query,
+  connect: async () => {
     calls += 1;
-    return { execute, beginTransaction: async () => {}, commit: async () => {},
-      rollback: async () => {}, release: () => {} };
+    return { query: (sql, params) => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql) ? undefined : query(sql, params), release: () => {} };
   }
 } };
 const taskRouter = require('../routes/task');
@@ -142,7 +141,7 @@ for (const method of ['POST', 'PUT']) {
 
 for (const [method, message] of [['GET', 'Failed to fetch tasks'], ['POST', 'Failed to create task'], ['PUT', 'Failed to update task']]) {
   test(`${method} hides SQL error details`, async () => {
-    failure = Object.assign(new Error('SQL private database details'), { code: 'ER_BAD_FIELD_ERROR' });
+    failure = Object.assign(new Error('SQL private database details'), { code: '42703' });
     const response = await request(method, { notes: 'Care instructions' });
     assert.equal(response.status, 500);
     assert.deepEqual(response.body, { message });

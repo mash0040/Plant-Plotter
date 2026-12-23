@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const verifyToken = require("../middleware/verifyToken");
+const { validateRecordIds } = require('../utils/recordIdValidation');
 const { validateGardenPayload } = require("../utils/gardenValidation");
 const { sendDatabaseAwareErrorResponse } = require("../utils/databaseAvailability");
 const { sendErrorResponse } = require("../utils/apiErrorResponse");
@@ -15,7 +16,7 @@ router.get("/", verifyToken, async (req, res) => {
     const gardens = await gardenService.getGardensForUser(userId);
     res.json(gardens);
   } catch (err) {
-    console.error(`Error fetching gardens for user ${userId}:`, err);
+    console.error(`Error fetching gardens for user ${userId}:`, err.code);
     sendDatabaseAwareErrorResponse(res, err, {
       message: "Failed to fetch gardens"
     });
@@ -30,7 +31,7 @@ router.get('/summary', verifyToken, async (req, res) => {
     const gardens = await gardenService.getGardenSummariesForUser(userId);
     res.json(gardens);
   } catch (err) {
-    console.error(`Error fetching garden summaries for user ${userId}:`, err);
+    console.error(`Error fetching garden summaries for user ${userId}:`, err.code);
     sendDatabaseAwareErrorResponse(res, err, {
       message: 'Failed to fetch garden summaries'
     });
@@ -38,7 +39,7 @@ router.get('/summary', verifyToken, async (req, res) => {
 });
 
 // GET /api/gardens/:id - Get specific garden with detailed summary
-router.get('/:id', verifyToken, async (req, res) => {
+router.get('/:id', verifyToken, validateRecordIds, async (req, res) => {
   const userId = req.user.id;
   const gardenId = req.params.id;
 
@@ -53,7 +54,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 
     res.json(garden);
   } catch (error) {
-    console.error(`Error fetching garden ${gardenId} for user ${userId}:`, error);
+    console.error(`Error fetching garden ${gardenId} for user ${userId}:`, error.code);
     sendDatabaseAwareErrorResponse(res, error, {
       message: 'Failed to fetch garden'
     });
@@ -61,7 +62,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 });
 
 // GET /api/gardens/:id/plants - Get just planted items for a garden
-router.get('/:id/plants', verifyToken, async (req, res) => {
+router.get('/:id/plants', verifyToken, validateRecordIds, async (req, res) => {
   const userId = req.user.id;
   const gardenId = req.params.id;
 
@@ -76,7 +77,7 @@ router.get('/:id/plants', verifyToken, async (req, res) => {
 
     res.json(plantedItems);
   } catch (error) {
-    console.error(`Error fetching plants for garden ${gardenId}:`, error);
+    console.error(`Error fetching plants for garden ${gardenId}:`, error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to fetch planted items' });
   }
 });
@@ -99,9 +100,9 @@ router.post('/', verifyToken, async (req, res) => {
     const transformedGarden = await gardenService.createGardenForUser(userId, validation.data);
     res.status(201).json(transformedGarden);
   } catch (error) {
-    console.error('Error creating garden:', error);
+    console.error('Error creating garden:', error.code);
 
-    if (error.code === 'ER_DATA_TOO_LONG') {
+    if (error.code === '22001') {
       return sendErrorResponse(res, 400, 'One or more garden fields are too long', {
         code: 'VALIDATION_ERROR'
       });
@@ -114,7 +115,7 @@ router.post('/', verifyToken, async (req, res) => {
 });
 
 // PUT /api/gardens/:id - Update garden
-router.put('/:id', verifyToken, async (req, res) => {
+router.put('/:id', verifyToken, validateRecordIds, async (req, res) => {
   const gardenId = req.params.id;
   const userId = req.user.id;
   const rawData = req.body;
@@ -142,9 +143,9 @@ router.put('/:id', verifyToken, async (req, res) => {
       garden
     });
   } catch (error) {
-    console.error('Update error:', error);
+    console.error('Update error:', error.code);
 
-    if (error.code === 'ER_DATA_TOO_LONG') {
+    if (error.code === '22001') {
       return sendErrorResponse(res, 400, 'One or more garden fields are too long', {
         code: 'VALIDATION_ERROR'
       });
@@ -157,7 +158,7 @@ router.put('/:id', verifyToken, async (req, res) => {
 });
 
 // PUT /api/gardens/:id/planner - Save metadata and the entire layout atomically
-router.put('/:id/planner', verifyToken, async (req, res) => {
+router.put('/:id/planner', verifyToken, validateRecordIds, async (req, res) => {
   const { garden, plantedItems } = req.body || {};
 
   try {
@@ -183,8 +184,8 @@ router.put('/:id/planner', verifyToken, async (req, res) => {
     }
     res.json(result);
   } catch (error) {
-    console.error('Planner saving failed:', error);
-    if (error.code === 'ER_DATA_TOO_LONG') {
+    console.error('Planner saving failed:', error.code);
+    if (error.code === '22001') {
       return sendErrorResponse(res, 400, 'One or more garden fields are too long', {
         code: 'VALIDATION_ERROR'
       });
@@ -194,7 +195,7 @@ router.put('/:id/planner', verifyToken, async (req, res) => {
 });
 
 // PUT /api/gardens/:id/complete - Replace planted items for a garden
-router.put('/:id/complete', verifyToken, async (req, res) => {
+router.put('/:id/complete', verifyToken, validateRecordIds, async (req, res) => {
   const gardenId = req.params.id;
   const userId = req.user.id;
   const { plantedItems = [] } = req.body;
@@ -210,7 +211,7 @@ router.put('/:id/complete', verifyToken, async (req, res) => {
 
     res.json(result);
   } catch (error) {
-    console.error('Plant saving failed:', error);
+    console.error('Plant saving failed:', error.code);
     sendDatabaseAwareErrorResponse(res, error, {
       message: 'Failed to save plants'
     });
@@ -218,7 +219,7 @@ router.put('/:id/complete', verifyToken, async (req, res) => {
 });
 
 // DELETE /api/gardens/:id/plants - Clear all plants from a garden
-router.delete('/:id/plants', verifyToken, async (req, res) => {
+router.delete('/:id/plants', verifyToken, validateRecordIds, async (req, res) => {
   const userId = req.user.id;
   const gardenId = req.params.id;
 
@@ -233,13 +234,13 @@ router.delete('/:id/plants', verifyToken, async (req, res) => {
 
     res.json(result);
   } catch (error) {
-    console.error(`Error clearing plants from garden ${gardenId}:`, error);
+    console.error(`Error clearing plants from garden ${gardenId}:`, error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to clear plants' });
   }
 });
 
 // DELETE /api/gardens/:id - Delete garden for user
-router.delete("/:id", verifyToken, requireDeletableDemoRecord('gardens'), async (req, res) => {
+router.delete("/:id", verifyToken, validateRecordIds, requireDeletableDemoRecord('gardens'), async (req, res) => {
   const gardenId = req.params.id;
   const userId = req.user.id;
 
@@ -254,13 +255,13 @@ router.delete("/:id", verifyToken, requireDeletableDemoRecord('gardens'), async 
 
     res.json(result);
   } catch (err) {
-    console.error(`Error deleting garden ${gardenId} for user ${userId}:`, err);
+    console.error(`Error deleting garden ${gardenId} for user ${userId}:`, err.code);
     sendDatabaseAwareErrorResponse(res, err, { message: "Failed to delete garden" });
   }
 });
 
 // POST /api/gardens/:id/plants - Add plant to user's garden
-router.post('/:id/plants', verifyToken, async (req, res) => {
+router.post('/:id/plants', verifyToken, validateRecordIds, async (req, res) => {
   const userId = req.user.id;
   const gardenId = req.params.id;
   const plantData = req.body;
@@ -289,38 +290,26 @@ router.post('/:id/plants', verifyToken, async (req, res) => {
 
     res.status(201).json(transformedPlant);
   } catch (error) {
-    console.error('===== PLANT ADDITION ERROR =====');
-    console.error(`Error adding plant to garden ${gardenId} for user ${userId}`);
-    console.error('Error details:', {
-      message: error.message,
-      code: error.code,
-      errno: error.errno,
-      sqlState: error.sqlState,
-      sqlMessage: error.sqlMessage
-    });
-    console.error('Full error object:', error);
-    console.error('Stack trace:', error.stack);
-
-    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+    if (error.code === '23503') {
       console.log('Foreign key constraint failed');
       return sendErrorResponse(res, 400, 'Invalid garden or plant reference', {
         code: 'VALIDATION_ERROR'
       });
     }
 
-    if (error.code === 'ER_BAD_FIELD_ERROR') {
+    if (error.code === '42703') {
       console.log('Bad field error - column does not exist');
       return sendErrorResponse(res, 500, 'Failed to add plant');
     }
 
-    if (error.code === 'ER_DATA_TOO_LONG') {
+    if (error.code === '22001') {
       console.log('Data too long for field');
       return sendErrorResponse(res, 400, 'One or more plant fields are too long', {
         code: 'VALIDATION_ERROR'
       });
     }
 
-    if (error.code === 'ER_BAD_NULL_ERROR') {
+    if (error.code === '23502') {
       console.log('Required field is null');
       return sendErrorResponse(res, 400, 'Required field is missing', {
         code: 'VALIDATION_ERROR'
@@ -334,7 +323,7 @@ router.post('/:id/plants', verifyToken, async (req, res) => {
 });
 
 // PUT /api/gardens/:id/plants/:plantId - Update plant in user's garden
-router.put('/:id/plants/:plantId', verifyToken, async (req, res) => {
+router.put('/:id/plants/:plantId', verifyToken, validateRecordIds, async (req, res) => {
   const userId = req.user.id;
   const gardenId = req.params.id;
   const plantId = req.params.plantId;
@@ -356,13 +345,13 @@ router.put('/:id/plants/:plantId', verifyToken, async (req, res) => {
 
     res.json(result.plant);
   } catch (error) {
-    console.error(`Error updating plant ${plantId} for user ${userId}:`, error);
+    console.error(`Error updating plant ${plantId} for user ${userId}:`, error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to update plant' });
   }
 });
 
 // DELETE /api/gardens/:id/plants/:plantId - Remove plant from user's garden
-router.delete('/:id/plants/:plantId', verifyToken, async (req, res) => {
+router.delete('/:id/plants/:plantId', verifyToken, validateRecordIds, async (req, res) => {
   const userId = req.user.id;
   const gardenId = req.params.id;
   const plantId = req.params.plantId;
@@ -384,7 +373,7 @@ router.delete('/:id/plants/:plantId', verifyToken, async (req, res) => {
 
     res.json({ message: 'Plant removed successfully' });
   } catch (error) {
-    console.error(`Error removing plant ${plantId} for user ${userId}:`, error);
+    console.error(`Error removing plant ${plantId} for user ${userId}:`, error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to remove plant' });
   }
 });

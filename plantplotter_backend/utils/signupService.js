@@ -1,3 +1,4 @@
+const { transaction } = require('./transaction');
 const crypto = require('node:crypto');
 const bcrypt = require('bcrypt');
 const JWT_SECRET = require('../config/jwtSecret');
@@ -14,26 +15,7 @@ const failure = (status, code, message, extra = {}) => ({ status, body: { code, 
 const unavailable = () => failure(400, 'SIGNUP_EXPIRED', 'This signup has expired. Start again to create your account.');
 const duplicate = () => failure(409, 'EMAIL_ALREADY_REGISTERED', 'Email already registered. Sign in or use another email address.');
 
-async function transaction(db, operation) {
-  const connection = await db.getConnection();
-  let destroyed = false;
-  try {
-    await connection.beginTransaction();
-    const result = await operation(connection);
-    await connection.commit();
-    return result;
-  } catch (error) {
-    try { await connection.rollback(); } catch {
-      destroyed = true;
-      connection.destroy();
-    }
-    throw error;
-  } finally {
-    if (!destroyed) connection.release();
-  }
-}
-
-// Lock every bucket in a stable order. Limits live in MySQL, shared across API
+// Lock every bucket in a stable order. Limits live in PostgreSQL, shared across API
 // instances, restarts, new attempts and resends. Only expired buckets are reset.
 async function takeBudget(connection, specifications, now) {
   const buckets = [];
@@ -41,9 +23,13 @@ async function takeBudget(connection, specifications, now) {
     .map(([kind, identity, duration, maximum]) => [kind, hashCredential(identity), duration, maximum])
     .sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`))) {
     const key = `${kind}:${identity}`;
-    await connection.execute(`INSERT INTO signup_limits (bucket_key, used, expires_at) VALUES (?, 0, ?)
-      ON DUPLICATE KEY UPDATE bucket_key = bucket_key`, [key, new Date(now + duration)]);
-    const [[bucket]] = await connection.execute('SELECT used, expires_at FROM signup_limits WHERE bucket_key = ? FOR UPDATE', [key]);
+    // The no-op update locks an existing bucket until commit, including
+    // between an expiry cleanup and a concurrent request for the same key.
+    const { rows: [bucket] } = await connection.query(
+      `INSERT INTO signup_limits (bucket_key, used, expires_at) VALUES ($1, 0, $2)
+       ON CONFLICT (bucket_key) DO UPDATE SET bucket_key = EXCLUDED.bucket_key
+       RETURNING used, expires_at`, [key, new Date(now + duration)]
+    );
     const expired = new Date(bucket.expires_at).getTime() <= now;
     if (!expired && bucket.used >= maximum) {
       return failure(429, 'RATE_LIMITED', 'Too many requests. Please wait before trying again.', {
@@ -53,7 +39,7 @@ async function takeBudget(connection, specifications, now) {
     buckets.push({ key, used: expired ? 0 : bucket.used, expires: expired ? new Date(now + duration) : bucket.expires_at });
   }
   for (const bucket of buckets) {
-    await connection.execute('UPDATE signup_limits SET used = ?, expires_at = ? WHERE bucket_key = ?', [bucket.used + 1, bucket.expires, bucket.key]);
+    await connection.query('UPDATE signup_limits SET used = $1, expires_at = $2 WHERE bucket_key = $3', [bucket.used + 1, bucket.expires, bucket.key]);
   }
   return null;
 }
@@ -74,14 +60,18 @@ function createSignupService({ db, sendEmail = sendSignupCodeEmail, now = Date.n
   generateCode = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0') }) {
   async function load(connection, credential, lock = false) {
     if (typeof credential !== 'string' || !/^[a-f0-9]{64}$/.test(credential)) return null;
-    const [rows] = await connection.execute(`SELECT * FROM pending_signups WHERE credential_hash = ?${lock ? ' FOR UPDATE' : ''}`, [hashCredential(credential)]);
+    const { rows } = await connection.query(`SELECT * FROM pending_signups WHERE credential_hash = $1${lock ? ' FOR UPDATE' : ''}`, [hashCredential(credential)]);
     return rows[0] || null;
   }
   const usable = attempt => attempt && new Date(attempt.expires_at).getTime() > now();
   const matches = (attempt, input) => attempt.id === input.attemptId && attempt.revision === input.revision;
   async function cleanup() {
-    await db.execute('DELETE FROM pending_signups WHERE expires_at <= ? LIMIT 100', [new Date(now())]);
-    await db.execute('DELETE FROM signup_limits WHERE expires_at <= ? LIMIT 100', [new Date(now())]);
+    for (const [table, key] of [['pending_signups', 'id'], ['signup_limits', 'bucket_key']]) {
+      await db.query(`DELETE FROM ${table} WHERE ${key} IN (
+        SELECT ${key} FROM ${table} WHERE expires_at <= $1
+        ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+      )`, [new Date(now())]);
+    }
   }
   async function deliver(attempt, code) {
     let accepted = false;
@@ -90,10 +80,10 @@ function createSignupService({ db, sendEmail = sendSignupCodeEmail, now = Date.n
       accepted = result?.sent === true;
     } catch { /* Never log provider errors: they may contain message bodies. */ }
     // A slow provider response cannot reactivate a changed/consumed generation.
-    const [result] = await db.execute(`UPDATE pending_signups SET delivery_state = ?
-      WHERE id = ? AND revision = ? AND delivery_state = 'sending' AND consumed_at IS NULL`,
+    const result = await db.query(`UPDATE pending_signups SET delivery_state = $1
+      WHERE id = $2 AND revision = $3 AND delivery_state = 'sending' AND consumed_at IS NULL`,
     [accepted ? 'sent' : 'failed', attempt.id, attempt.revision]);
-    if (result.affectedRows !== 1) return failure(409, 'SIGNUP_CHANGED', 'Your signup changed. Reload to continue with the latest details.');
+    if (result.rowCount !== 1) return failure(409, 'SIGNUP_CHANGED', 'Your signup changed. Reload to continue with the latest details.');
     attempt.delivery_state = accepted ? 'sent' : 'failed';
     return { status: 202, body: { pending: publicAttempt(attempt, now()),
       message: accepted ? 'Check your inbox for your verification code.' : 'We could not send your code. Use Resend code to try again.' } };
@@ -110,7 +100,7 @@ function createSignupService({ db, sendEmail = sendSignupCodeEmail, now = Date.n
     return code;
   }
   async function existing(connection, email) {
-    const [users] = await connection.execute('SELECT id FROM users WHERE email = ?', [email]);
+    const { rows: users } = await connection.query('SELECT id FROM users WHERE lower(btrim(email)) = $1', [email]);
     return users.length > 0;
   }
   return {
@@ -126,12 +116,12 @@ function createSignupService({ db, sendEmail = sendSignupCodeEmail, now = Date.n
         const limited = await takeBudget(connection, sendBudgets(email, ip), now());
         if (limited) return limited;
         if (previous && !previous.consumed_at) {
-          await connection.execute('DELETE FROM pending_signups WHERE id = ?', [previous.id]);
+          await connection.query('DELETE FROM pending_signups WHERE id = $1', [previous.id]);
         }
-        await connection.execute(`INSERT INTO pending_signups
+        await connection.query(`INSERT INTO pending_signups
           (id, credential_hash, username, email, password_hash, revision, code_verifier,
            code_expires_at, resend_at, delivery_state, expires_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [attempt.id, attempt.credential_hash, username, email, attempt.password_hash, attempt.revision,
           attempt.code_verifier, attempt.code_expires_at, attempt.resend_at, attempt.delivery_state, attempt.expires_at]);
         return null;
@@ -160,8 +150,8 @@ function createSignupService({ db, sendEmail = sendSignupCodeEmail, now = Date.n
         const limited = await takeBudget(connection, sendBudgets(destination, ip), now());
         if (limited) return limited;
         code = prepare(attempt, destination);
-        await connection.execute(`UPDATE pending_signups SET email = ?, revision = ?, code_verifier = ?,
-          code_expires_at = ?, resend_at = ?, delivery_state = 'sending', failed_guesses = 0 WHERE id = ?`,
+        await connection.query(`UPDATE pending_signups SET email = $1, revision = $2, code_verifier = $3,
+          code_expires_at = $4, resend_at = $5, delivery_state = 'sending', failed_guesses = 0 WHERE id = $6`,
         [attempt.email, attempt.revision, attempt.code_verifier, attempt.code_expires_at, attempt.resend_at, attempt.id]);
         return null;
       });
@@ -183,24 +173,23 @@ function createSignupService({ db, sendEmail = sendSignupCodeEmail, now = Date.n
         const valid = typeof code === 'string' && /^\d{6}$/.test(code)
           && crypto.timingSafeEqual(Buffer.from(codeVerifier(attempt, code), 'hex'), Buffer.from(attempt.code_verifier, 'hex'));
         if (!valid) {
-          await connection.execute('UPDATE pending_signups SET failed_guesses = failed_guesses + 1 WHERE id = ?', [attempt.id]);
+          await connection.query('UPDATE pending_signups SET failed_guesses = failed_guesses + 1 WHERE id = $1', [attempt.id]);
           const message = attempt.failed_guesses >= 4 ? 'Too many incorrect codes. Request a new code.' : 'Enter the six-digit code from your latest email.';
           return failure(400, attempt.failed_guesses >= 4 ? 'CODE_EXHAUSTED' : 'CODE_INVALID', message, { errors: { code: message } });
         }
-        let result;
-        try {
-          [result] = await connection.execute(`INSERT INTO users
-            (username, email, password_hash, is_active, email_verified, session_version, created_at, updated_at)
-            VALUES (?, ?, ?, TRUE, TRUE, 0, NOW(), NOW())`, [attempt.username, attempt.email, attempt.password_hash]);
-        } catch (error) {
-          if (error.code === 'ER_DUP_ENTRY') return duplicate();
-          throw error;
-        }
-        await connection.execute(`UPDATE pending_signups SET consumed_at = ?, password_hash = NULL, code_verifier = NULL WHERE id = ?`, [new Date(now()), attempt.id]);
-        return { status: 201, body: { user: { id: result.insertId, username: attempt.username, email: attempt.email } } };
+        // A competing attempt may already have registered this address. Keep
+        // the transaction usable so the guess budget is committed on conflict.
+        const result = await connection.query(`INSERT INTO users
+          (username, email, password_hash, is_active, email_verified, session_version, created_at, updated_at)
+          VALUES ($1, $2, $3, TRUE, TRUE, 0, NOW(), NOW())
+          ON CONFLICT (lower(btrim(email))) DO NOTHING RETURNING id`,
+        [attempt.username, attempt.email, attempt.password_hash]);
+        if (!result.rowCount) return duplicate();
+        await connection.query(`UPDATE pending_signups SET consumed_at = $1, password_hash = NULL, code_verifier = NULL WHERE id = $2`, [new Date(now()), attempt.id]);
+        return { status: 201, body: { user: { id: result.rows[0].id, username: attempt.username, email: attempt.email } } };
       });
     }
   };
 }
 
-module.exports = { createSignupService, codeVerifier, hashCredential, transaction };
+module.exports = { createSignupService, codeVerifier, hashCredential };

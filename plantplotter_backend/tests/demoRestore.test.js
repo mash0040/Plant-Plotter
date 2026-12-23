@@ -45,52 +45,53 @@ const fakePool = (options = {}) => {
   const inserts = [];
   let nextId = 1000;
   const connection = {
-    execute: async (raw, params) => {
+    query: async (raw, params) => {
       const sql = raw.replace(/\s+/g, ' ').trim();
+      if (sql === 'BEGIN') return connection.beginTransaction();
+      if (sql === 'ROLLBACK') return connection.rollback();
+      if (sql === 'COMMIT') return connection.commit();
       events.push({ sql, params });
-      if (options.failAt && sql.startsWith(options.failAt)) throw Object.assign(new Error('Simulated failure'), { code: 'ER_BAD_FIELD_ERROR' });
-      if (sql.startsWith('SET SESSION')) return [{}];
-      if (sql.startsWith('SELECT @@SESSION')) return [[{ foreignKeys: options.foreignKeys ?? 1 }]];
-      if (sql.includes('information_schema.TABLES')) return [['users', 'gardens', 'planted_items', 'garden_tasks', 'garden_activities']
-        .map(TABLE_NAME => ({ TABLE_NAME, ENGINE: options.engine || 'InnoDB' }))];
-      if (sql.includes('LOWER(TRIM(email))')) return [options.candidates || [{ id: 7 }]];
+      if (options.failAt && sql.startsWith(options.failAt)) throw Object.assign(new Error('Simulated failure'), { code: '42703' });
+      if (sql.startsWith('SET LOCAL lock_timeout')) return {};
+      if (sql.includes('pg_constraint')) return { rows: [{ enabled: !options.disabled, complete: !options.missingConstraint }] };
+      if (sql.includes('LOWER(TRIM(email))')) return { rows: options.candidates || [{ id: 7 }] };
       if (sql.startsWith('SELECT id, email')) {
         assert.deepEqual(params, [7]);
         assert.match(sql, /FOR UPDATE$/);
-        return [options.lockedUsers || [{ id: 7, email: '  DEMO@plantplotter.com  ', is_active: 1 }]];
+        return { rows: options.lockedUsers || [{ id: 7, email: '  DEMO@plantplotter.com  ', is_active: 1 }] };
       }
       if (sql.startsWith('SELECT id FROM gardens')) {
         assert.deepEqual(params, [7]);
         assert.match(sql, /FOR UPDATE$/);
-        return [[{ id: 99 }]];
+        return { rows: [{ id: 99 }] };
       }
       if (sql.startsWith('SELECT record.user_id')) {
         assert.deepEqual(params, [7, 7]);
         assert.match(sql, /FOR UPDATE$/);
-        return [options.ownership || [{ user_id: 7, garden_owner: 7 }]];
+        return { rows: options.ownership || [{ user_id: 7, garden_owner: 7 }] };
       }
       if (sql.startsWith('DELETE')) {
         assert.deepEqual(params, [7], 'Deletion must use the stored demo ID, not seed ID 1');
-        assert.match(sql, /(?:garden\.)?user_id = \?$/);
-        return [{ affectedRows: 1 }];
+        assert.match(sql, /(?:garden\.)?user_id = \$\d+$/);
+        return { rowCount: 1 };
       }
       if (sql.startsWith('INSERT')) {
         const [, table, fields] = sql.match(/^INSERT INTO (\w+) \(([^)]+)\)/);
         const columns = fields.split(', ');
+        assert.ok(sql.endsWith('VALUES (' + columns.map((_, i) => '$' + (i + 1)).join(', ') + ') RETURNING id'));
         assert.ok(!columns.includes('id'), 'Never reuse global seed IDs');
         const row = Object.fromEntries(columns.map((field, index) => [field, params[index]]));
         inserts.push({ table, row, id: nextId });
-        return [{ insertId: nextId++ }];
+        return { rows: [{ id: nextId++ }], rowCount: 1 };
       }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
     beginTransaction: async () => { events.push('begin'); },
     commit: async () => { events.push('commit'); if (options.commitFailure) throw new Error('Commit failed'); },
     rollback: async () => { events.push('rollback'); if (options.rollbackFailure) throw new Error('Rollback failed'); },
-    release: () => { events.push('release'); },
-    destroy: () => { events.push('destroy'); }
+    release: discard => { events.push(discard ? 'destroy' : 'release'); }
   };
-  return { getConnection: async () => connection, events, inserts };
+  return { connect: async () => connection, events, inserts };
 };
 
 test('maps canonical relationships to fresh IDs and commits/release exactly once', async () => {
@@ -118,7 +119,7 @@ for (const options of [
   { lockedUsers: [{ id: 7, email: 'demo@plantplotter.com', is_active: 0 }] },
   { ownership: [{ user_id: 12, garden_owner: 7 }] },
   { ownership: [{ user_id: 7, garden_owner: 12 }] },
-  { foreignKeys: 0 }, { engine: 'MyISAM' }
+  { disabled: true }, { missingConstraint: true }
 ]) {
   test(`refuses unsafe restore before deletion: ${JSON.stringify(options)}`, async () => {
     const pool = fakePool(options);
@@ -141,7 +142,7 @@ for (const table of ['gardens', 'planted_items', 'garden_tasks', 'garden_activit
 test('destroys the connection when rollback fails', async () => {
   const pool = fakePool({ failAt: 'DELETE FROM gardens', rollbackFailure: true });
   await assert.rejects(restoreDemoData(pool));
-  assert.deepEqual(pool.events.filter(event => typeof event === 'string'), ['begin', 'rollback', 'destroy', 'release']);
+  assert.deepEqual(pool.events.filter(event => typeof event === 'string'), ['begin', 'rollback', 'destroy']);
 });
 
 test('a failed commit is not reported as a successful restore', async () => {

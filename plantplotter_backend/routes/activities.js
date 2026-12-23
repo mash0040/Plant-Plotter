@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
 const verifyToken = require('../middleware/verifyToken');
+const { isRecordId, validateRecordIds, validateGardenFilter } = require('../utils/recordIdValidation');
 const { withDemoProtection, requireDeletableDemoRecord } = require('../utils/demoDataProtection');
 const { sendDatabaseAwareErrorResponse } = require('../utils/databaseAvailability');
 const { sendErrorResponse } = require('../utils/apiErrorResponse');
@@ -21,33 +22,33 @@ const validateActivityTime = (req, res) => {
 const normalizeActivityTime = (value) => value ? (value.length === 5 ? `${value}:00` : value) : null;
 
 // GET /api/activities
-router.get('/', verifyToken, async (req, res) => {
+router.get('/', verifyToken, validateGardenFilter, async (req, res) => {
   try {
     const { gardenId, date } = req.query;
     let query = `
-      SELECT a.*, g.name as garden_name 
-      FROM garden_activities a 
-      LEFT JOIN gardens g ON a.garden_id = g.id 
-      WHERE a.user_id = ?
+      SELECT a.*, g.name as garden_name
+      FROM garden_activities a
+      LEFT JOIN gardens g ON a.garden_id = g.id
+      WHERE a.user_id = $1
     `;
     const params = [req.user.id];
 
     if (gardenId) {
-      query += ' AND a.garden_id = ?';
+      query += ' AND a.garden_id = $2';
       params.push(gardenId);
     }
 
     if (date) {
-      query += ' AND a.activity_date = ?';
+      query += ` AND a.activity_date = $${params.length + 1}`;
       params.push(date);
     }
 
-    query += ' ORDER BY a.activity_date DESC, a.activity_time DESC';
+    query += ' ORDER BY a.activity_date DESC, a.activity_time DESC NULLS LAST';
 
-    const [activities] = await db.execute(query, params);
+    const { rows: activities } = await db.query(query, params);
     res.json(await withDemoProtection(activities, req.user.id));
   } catch (error) {
-    console.error('Error fetching activities:', error);
+    console.error('Error fetching activities:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to fetch activities' });
   }
 });
@@ -55,8 +56,8 @@ router.get('/', verifyToken, async (req, res) => {
 // POST /api/activities
 router.post('/', verifyToken, async (req, res) => {
   try {
-    const { garden_id, activity_type, plant_name, notes, activity_date } = req.body;
-    
+    const { garden_id, activity_type, plant_name, notes, activity_date } = req.body || {};
+
     // Validate required fields
     if (!garden_id || !activity_type) {
       return sendErrorResponse(res, 400, 'garden_id and activity_type are required', {
@@ -65,6 +66,12 @@ router.post('/', verifyToken, async (req, res) => {
           garden_id: !garden_id ? 'garden_id is required' : undefined,
           activity_type: !activity_type ? 'activity_type is required' : undefined
         }
+      });
+    }
+
+    if (!isRecordId(garden_id)) {
+      return sendErrorResponse(res, 400, 'Select a valid garden.', {
+        code: 'VALIDATION_ERROR', errors: { garden_id: 'Select a valid garden.' }
       });
     }
 
@@ -77,8 +84,8 @@ router.post('/', verifyToken, async (req, res) => {
     if (!validateActivityTime(req, res)) return;
 
     // Verify garden belongs to user
-    const [garden] = await db.execute(
-      'SELECT id FROM gardens WHERE id = ? AND user_id = ?',
+    const { rows: garden } = await db.query(
+      'SELECT id FROM gardens WHERE id = $1 AND user_id = $2',
       [garden_id, req.user.id]
     );
 
@@ -96,26 +103,26 @@ router.post('/', verifyToken, async (req, res) => {
       ? now.toTimeString().split(' ')[0]
       : normalizeActivityTime(req.body.activity_time);
 
-    const [result] = await db.execute(
-      `INSERT INTO garden_activities (user_id, garden_id, activity_type, plant_name, notes, activity_date, activity_time, created_at) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
+    const result = await db.query(
+      `INSERT INTO garden_activities (user_id, garden_id, activity_type, plant_name, notes, activity_date, activity_time, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW()) RETURNING id`,
       [req.user.id, garden_id, activity_type, plant_name || null, notes || null, activityDate, activityTime]
     );
 
-    const [newActivity] = await db.execute(
-      'SELECT * FROM garden_activities WHERE id = ? AND user_id = ?',
-      [result.insertId, req.user.id]
+    const { rows: newActivity } = await db.query(
+      'SELECT * FROM garden_activities WHERE id = $1 AND user_id = $2',
+      [result.rows[0].id, req.user.id]
     );
 
     res.status(201).json(await withDemoProtection(newActivity[0], req.user.id));
   } catch (error) {
-    console.error('Error creating activity:', error);
+    console.error('Error creating activity:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to create activity' });
   }
 });
 
 // PUT /api/activities/:id - Update activity
-router.put('/:id', verifyToken, async (req, res) => {
+router.put('/:id', verifyToken, validateRecordIds, async (req, res) => {
   try {
     const activityId = req.params.id;
     const { activity_type, plant_name, notes, activity_date } = req.body;
@@ -138,8 +145,8 @@ router.put('/:id', verifyToken, async (req, res) => {
 
     if (!validateActivityTime(req, res)) return;
 
-    const [existingActivity] = await db.execute(
-      'SELECT id FROM garden_activities WHERE id = ? AND user_id = ?',
+    const { rows: existingActivity } = await db.query(
+      'SELECT id FROM garden_activities WHERE id = $1 AND user_id = $2',
       [activityId, req.user.id]
     );
 
@@ -148,41 +155,41 @@ router.put('/:id', verifyToken, async (req, res) => {
         code: 'ACTIVITY_NOT_FOUND'
       });
     }
-    
+
     const hasActivityTime = req.body.activity_time !== undefined;
     const updateValues = [activity_type, plant_name || null, notes || null, activity_date];
     if (hasActivityTime) updateValues.push(normalizeActivityTime(req.body.activity_time));
     updateValues.push(activityId, req.user.id);
-    await db.execute(
-      `UPDATE garden_activities 
-       SET activity_type = ?, plant_name = ?, notes = ?, activity_date = ?${hasActivityTime ? ', activity_time = ?' : ''}
-       WHERE id = ? AND user_id = ?`,
+    await db.query(
+      `UPDATE garden_activities
+       SET activity_type = $1, plant_name = $2, notes = $3, activity_date = $4${hasActivityTime ? ', activity_time = $5' : ''}
+       WHERE id = $${updateValues.length - 1} AND user_id = $${updateValues.length}`,
       updateValues
     );
 
-    const [updatedActivity] = await db.execute(
-      'SELECT * FROM garden_activities WHERE id = ? AND user_id = ?',
+    const { rows: updatedActivity } = await db.query(
+      'SELECT * FROM garden_activities WHERE id = $1 AND user_id = $2',
       [activityId, req.user.id]
     );
 
     res.json(await withDemoProtection(updatedActivity[0], req.user.id));
   } catch (error) {
-    console.error('Error updating activity:', error);
+    console.error('Error updating activity:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to update activity' });
   }
 });
 
 // DELETE /api/activities/:id - Delete activity
-router.delete('/:id', verifyToken, requireDeletableDemoRecord('garden_activities'), async (req, res) => {
+router.delete('/:id', verifyToken, validateRecordIds, requireDeletableDemoRecord('garden_activities'), async (req, res) => {
   try {
     const activityId = req.params.id;
-    
-    const [result] = await db.execute(
-      'DELETE FROM garden_activities WHERE id = ? AND user_id = ?',
+
+    const result = await db.query(
+      'DELETE FROM garden_activities WHERE id = $1 AND user_id = $2',
       [activityId, req.user.id]
     );
 
-    if (result.affectedRows === 0) {
+    if (result.rowCount === 0) {
       return sendErrorResponse(res, 404, 'Activity not found', {
         code: 'ACTIVITY_NOT_FOUND'
       });
@@ -190,7 +197,7 @@ router.delete('/:id', verifyToken, requireDeletableDemoRecord('garden_activities
 
     res.json({ message: 'Activity deleted successfully' });
   } catch (error) {
-    console.error('Error deleting activity:', error);
+    console.error('Error deleting activity:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to delete activity' });
   }
 });

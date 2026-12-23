@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const JWT_SECRET = require('../config/jwtSecret');
 const db = require('../config/db');
 const { sendErrorResponse } = require('../utils/apiErrorResponse');
+const { isRecordId } = require('../utils/recordIdValidation');
 const { sendDatabaseAwareErrorResponse } = require('../utils/databaseAvailability');
 const { clearAuthCookie, getAuthCookieName } = require('../utils/authCookie');
 
@@ -9,7 +10,7 @@ const verifyToken = async (req, res, next) => {
   let decoded;
   try {
     const token = req.cookies?.[getAuthCookieName()];
-    
+
     if (!token) {
       return sendErrorResponse(res, 401, 'Please sign in to continue.', {
         code: 'AUTH_REQUIRED'
@@ -18,7 +19,7 @@ const verifyToken = async (req, res, next) => {
 
     // Verify the token
     decoded = jwt.verify(token, JWT_SECRET);
-    
+
     if (!decoded.id) {
       clearAuthCookie(res);
       return sendErrorResponse(res, 401, 'Invalid token. User ID missing.', {
@@ -26,10 +27,7 @@ const verifyToken = async (req, res, next) => {
       });
     }
 
-    // Ensure user ID is a number
-    const userId = parseInt(decoded.id);
-    
-    if (isNaN(userId)) {
+    if (!isRecordId(decoded.id)) {
       clearAuthCookie(res);
       return sendErrorResponse(res, 401, 'Invalid token. User ID format invalid.', {
         code: 'INVALID_USER_ID_FORMAT'
@@ -39,13 +37,13 @@ const verifyToken = async (req, res, next) => {
   } catch (error) {
     console.error('Token verification failed:', error.message);
     clearAuthCookie(res);
-    
+
     if (error.name === 'JsonWebTokenError' || error.name === 'NotBeforeError') {
       return sendErrorResponse(res, 401, 'Your session is invalid. Please sign in again.', {
         code: 'INVALID_TOKEN'
       });
     }
-    
+
     if (error.name === 'TokenExpiredError') {
       return sendErrorResponse(res, 401, 'Your session expired. Please sign in again.', {
         code: 'TOKEN_EXPIRED'
@@ -63,13 +61,13 @@ const verifyToken = async (req, res, next) => {
     });
   }
 
-  const userId = parseInt(decoded.id);
+  const userId = Number(decoded.id);
   let users;
   try {
-    [users] = await db.execute(
-      'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE',
+    ({ rows: users } = await db.query(
+      'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE',
       [userId]
-    );
+    ));
   } catch (error) {
     // A failed lookup must deny access without treating an outage as a logout.
     return sendDatabaseAwareErrorResponse(res, error, { message: 'Unable to verify your session. Please try again.' });

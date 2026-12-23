@@ -28,23 +28,23 @@ Plant Plotter began as a client-focused final group project. After the initial d
 
 ## Stack and Architecture
 
-| Layer | Technology | Live deployment |
+| Layer | Technology | Deployment target |
 | --- | --- | --- |
 | Frontend | Next.js 15, React 19, Tailwind CSS | Vercel |
 | API | Node.js, Express, JWT sessions in httpOnly cookies, bcrypt | Render |
-| Database | MySQL 8 | Aiven |
+| Database | PostgreSQL | Neon (preferred) |
 
-The frontend calls the Express API at `api.plantplotter.me`; the API validates requests and persists garden and account data in MySQL. Open-Meteo supplies weather data, Resend delivers password-reset emails, and GitHub Actions runs tests, lint, and the frontend build.
+The frontend calls the Express API at `api.plantplotter.me`; the API validates requests and persists garden and account data in PostgreSQL. Open-Meteo supplies weather data, Resend delivers password-reset emails, and GitHub Actions runs tests, disposable database validation, lint, and the frontend build.
 
 ```text
 plantplotter/          Next.js frontend
 plantplotter_backend/  Express API
-plantplotter_db/       MySQL schema, demo seed, and migrations
+plantplotter_db/       PostgreSQL schema, catalogue and showcase seed
 ```
 
 ## Local Setup
 
-Prerequisites: Node.js 22, npm, and MySQL 8 with a user able to create and use the `garden_plotter` database.
+Prerequisites: Node.js 22, npm, and PostgreSQL 16 with the psql client and a role able to create and use the `garden_plotter` database.
 
 1. Clone the repository and install dependencies:
 
@@ -63,13 +63,13 @@ Prerequisites: Node.js 22, npm, and MySQL 8 with a user able to create and use t
 
    In Windows PowerShell, use `Copy-Item` in place of `cp`.
 
-3. Set your MySQL credentials and a private `JWT_SECRET` in `plantplotter_backend/.env`. Keep the templates' localhost URLs for local development. Keep real secrets out of Git and frontend variables.
+3. Set your PostgreSQL credentials and a private `JWT_SECRET` in `plantplotter_backend/.env`. Keep the templates' localhost URLs for local development. Keep real secrets out of Git and frontend variables.
 
    For signup, configure `EMAIL_PROVIDER`, `EMAIL_FROM`, and the selected provider's credentials using the [backend environment template](plantplotter_backend/.env.example). Alternatively, against a local development database, set both `NODE_ENV=development` and `SIGNUP_EMAIL_MODE=console` in `plantplotter_backend/.env`, then restart the backend. Signup verification codes appear in the backend terminal instead of being emailed. For an already-failed attempt, select **Resend code** after the cooldown; changing configuration does not reactivate the previous code. See [email verification before account creation](plantplotter_db/README.md#email-verification-before-account-creation) for details.
 
    Signup console delivery requires explicit development mode. Password reset has a separate non-production fallback that prints reset links when email configuration is missing or invalid; it does not apply to signup. Production uses configured provider email.
 
-4. Follow the [database setup instructions](plantplotter_db/README.md#fresh-installation) to import the schema and optional local/demo seed. Fresh installations must skip all upgrade migrations. Existing databases should follow the [migration guide](plantplotter_db/README.md#migrations).
+4. Follow the [database setup instructions](plantplotter_db/README.md#fresh-installation) to import the schema and catalogue/demo seed. Fresh installations must skip all upgrade migrations. For a new hosted demo, follow the [cutover guide](plantplotter_db/README.md#hosted-cutover), including signing-secret rotation before reusing account IDs.
 
 5. Start both applications from the repository root:
 
@@ -86,6 +86,7 @@ Run from the repository root:
 ```sh
 npm test --workspace=plantplotter
 npm test --workspace=plantplotter_backend
+node plantplotter_backend/scripts/validateFreshDatabase.js  # requires Docker
 npm run lint --workspace=plantplotter
 npm run build --workspace=plantplotter
 ```

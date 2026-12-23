@@ -1,3 +1,4 @@
+const { transaction } = require('../utils/transaction');
 const express = require('express');
 const router = express.Router();
 const verifyToken = require('../middleware/verifyToken');
@@ -13,8 +14,8 @@ router.get('/profile', verifyToken, async (req, res) => {
   try {
     const db = require('../config/db');
     
-    const [user] = await db.execute(
-      'SELECT id, username, email, preferences, avatar, created_at FROM users WHERE id = ?',
+    const { rows: user } = await db.query(
+      'SELECT id, username, email, preferences, avatar, created_at FROM users WHERE id = $1',
       [req.user.id]
     );
 
@@ -62,14 +63,14 @@ router.put('/profile', verifyToken, requireMutableAccount, async (req, res) => {
     }
 
     // Display names do not need to be unique.
-    await db.execute(
-      'UPDATE users SET username = ?, updated_at = NOW() WHERE id = ?',
+    await db.query(
+      'UPDATE users SET username = $1, updated_at = NOW() WHERE id = $2',
       [trimmedUsername, req.user.id]
     );
 
     // Return updated user with preferences
-    const [updatedUser] = await db.execute(
-      'SELECT id, username, email, preferences, avatar, created_at FROM users WHERE id = ?',
+    const { rows: updatedUser } = await db.query(
+      'SELECT id, username, email, preferences, avatar, created_at FROM users WHERE id = $1',
       [req.user.id]
     );
 
@@ -97,7 +98,6 @@ router.put('/profile', verifyToken, requireMutableAccount, async (req, res) => {
 // DELETE /api/users/account - Confirm the password before deleting the user's own account
 router.delete('/account', verifyToken, requireMutableAccount, async (req, res) => {
   const db = require('../config/db');
-  let connection;
 
   try {
     const { password } = req.body ?? {};
@@ -107,8 +107,8 @@ router.delete('/account', verifyToken, requireMutableAccount, async (req, res) =
       });
     }
 
-    const [accounts] = await db.execute(
-      'SELECT password_hash FROM users WHERE id = ?',
+    const { rows: accounts } = await db.query(
+      'SELECT password_hash FROM users WHERE id = $1',
       [req.user.id]
     );
     if (accounts.length === 0) {
@@ -124,45 +124,21 @@ router.delete('/account', verifyToken, requireMutableAccount, async (req, res) =
       });
     }
 
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [user] = await connection.execute(
-      'SELECT id FROM users WHERE id = ?',
-      [req.user.id]
-    );
-
-    if (user.length === 0) {
-      await connection.rollback();
+    // Recheck the verified hash atomically in case a reset or deletion won the race.
+    const deleted = await transaction(db, async connection => connection.query(
+      'DELETE FROM users WHERE id = $1 AND password_hash = $2',
+      [req.user.id, accounts[0].password_hash]
+    ));
+    if (!deleted.rowCount) {
       clearAuthCookie(res);
-      return sendErrorResponse(res, 404, 'User not found', {
-        code: 'USER_NOT_FOUND'
-      });
+      return sendErrorResponse(res, 404, 'User not found', { code: 'USER_NOT_FOUND' });
     }
 
-    await connection.execute(
-      'DELETE FROM users WHERE id = ?',
-      [req.user.id]
-    );
-
-    await connection.commit();
     clearAuthCookie(res);
     clearSignupCookie(res);
     res.json({ message: 'Account deleted successfully' });
   } catch (error) {
-    if (connection) {
-      try {
-        await connection.rollback();
-      } catch (rollbackError) {
-        console.error('Account deletion rollback error:', rollbackError.message);
-      }
-    }
-    console.error('Account deletion error:', error);
     sendDatabaseAwareErrorResponse(res, error, { message: 'Failed to delete account' });
-  } finally {
-    if (connection) {
-      connection.release();
-    }
   }
 });
 

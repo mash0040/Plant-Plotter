@@ -13,7 +13,7 @@ const withDemoProtection = async (records, userId, connection = db) => {
   const rows = isList ? records : [records];
   let protectedAccount = false;
   if (rows.some(row => row?.demo_showcase_key != null)) {
-    const [users] = await connection.execute('SELECT id, email FROM users WHERE id = ?', [userId]);
+    const { rows: users } = await connection.query('SELECT id, email FROM users WHERE id = $1', [userId]);
     if (!users.length) throw new Error('Demo permissions could not be checked');
     protectedAccount = isProtectedDemoAccount(users[0]);
   }
@@ -28,10 +28,10 @@ const requireDeletableDemoRecord = (table) => {
   if (!TABLES.has(table)) throw new Error('Unsupported demo record table');
   return async (req, res, next) => {
     try {
-      const [records] = await db.execute(
+      const { rows: records } = await db.query(
         `SELECT record.demo_showcase_key, owner.email
          FROM ${table} record JOIN users owner ON owner.id = record.user_id
-         WHERE record.id = ? AND record.user_id = ?`,
+         WHERE record.id = $1 AND record.user_id = $2`,
         [req.params.id, req.user.id]
       );
       if (records.some(record => record.demo_showcase_key != null && isProtectedDemoAccount(record))) {

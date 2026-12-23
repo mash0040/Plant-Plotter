@@ -57,8 +57,8 @@ const requestPasswordReset = async ({
     return { message: PASSWORD_RESET_SUCCESS_MESSAGE };
   }
 
-  const [users] = await db.execute(
-    'SELECT id, email FROM users WHERE email = ? AND is_active = TRUE',
+  const { rows: users } = await db.query(
+    'SELECT id, email FROM users WHERE lower(btrim(email)) = $1 AND is_active = TRUE',
     [normalizedEmail]
   );
 
@@ -71,10 +71,10 @@ const requestPasswordReset = async ({
   const expiresAt = new Date(now().getTime() + RESET_TOKEN_EXPIRY_MINUTES * 60 * 1000);
   const resetUrl = buildPasswordResetUrl(token);
 
-  await db.execute(
+  await db.query(
     `UPDATE users
-     SET reset_password_token_hash = ?, reset_password_expires = ?, updated_at = NOW()
-     WHERE id = ?`,
+     SET reset_password_token_hash = $1, reset_password_expires = $2, updated_at = NOW()
+     WHERE id = $3`,
     [tokenHash, expiresAt, users[0].id]
   );
 
@@ -106,10 +106,10 @@ const resetPassword = async ({ db, token, password, confirmPassword, now = () =>
   }
 
   const tokenHash = hashResetToken(token);
-  const [users] = await db.execute(
+  const { rows: users } = await db.query(
     `SELECT id, email, reset_password_expires
      FROM users
-     WHERE reset_password_token_hash = ?
+     WHERE reset_password_token_hash = $1
      LIMIT 1`,
     [tokenHash]
   );
@@ -125,20 +125,20 @@ const resetPassword = async ({ db, token, password, confirmPassword, now = () =>
 
   const hashedPassword = await bcrypt.hash(password, 10);
   // Consume the token and revoke existing sessions atomically with the password change.
-  const [result] = await db.execute(
+  const result = await db.query(
     `UPDATE users
-     SET password_hash = ?,
+     SET password_hash = $1,
          session_version = session_version + 1,
          reset_password_token_hash = NULL,
          reset_password_expires = NULL,
          updated_at = NOW()
-     WHERE id = ?
-       AND reset_password_token_hash = ?
-       AND reset_password_expires > ?`,
+     WHERE id = $2
+       AND reset_password_token_hash = $3
+       AND reset_password_expires > $4`,
     [hashedPassword, users[0].id, tokenHash, now()]
   );
 
-  if (result.affectedRows !== 1) {
+  if (result.rowCount !== 1) {
     return { status: 400, body: { message: 'Password reset link is invalid or expired.' } };
   }
 

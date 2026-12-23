@@ -56,7 +56,7 @@ const loginUser = async (req, res) => {
 
   try {
     // Find user in database
-    const [rows] = await db.execute('SELECT id, email, username, password_hash, session_version FROM users WHERE email = ? AND is_active = TRUE', [trimmedEmail]);
+    const { rows } = await db.query('SELECT id, email, username, password_hash, session_version FROM users WHERE lower(btrim(email)) = $1 AND is_active = TRUE', [trimmedEmail]);
 
     if (rows.length === 0) {
       return sendErrorResponse(res, 401, 'Invalid credentials', {
@@ -108,7 +108,7 @@ const loginUser = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('Login error:', err);
+    console.error('Login error:', err.code);
     sendDatabaseAwareErrorResponse(res, err, { message: 'Server error' });
   }
 };
@@ -122,7 +122,7 @@ const forgotPassword = async (req, res) => {
 
     res.json(result);
   } catch (error) {
-    console.error('Forgot password error:', error);
+    console.error('Forgot password error:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { message: 'Server error' });
   }
 };
@@ -138,7 +138,7 @@ const resetUserPassword = async (req, res) => {
 
     res.status(result.status).json(result.body);
   } catch (error) {
-    console.error('Reset password error:', error);
+    console.error('Reset password error:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { message: 'Server error' });
   }
 };

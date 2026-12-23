@@ -11,7 +11,7 @@ const dataInstanceSql = fs.readFileSync(
 );
 
 // Read the seed's literal INSERT rows for fast CI checks. The Docker validator
-// separately executes the actual SQL with MySQL's parser and foreign keys.
+// separately executes the actual SQL with PostgreSQL's parser and foreign keys.
 const seedRows = (table) => {
   const sql = dataInstanceSql.replace(/^\s*--[^\n]*/gm, '');
   const inserts = [...sql.matchAll(new RegExp(`INSERT INTO ${table}\\s*\\(([^)]+)\\)\\s*VALUES\\s*([\\s\\S]*?);`, 'gi'))];
@@ -128,7 +128,7 @@ test('canonical records carry unique stable keys and new records default to unpr
     assert.equal(new Set(rows.map(row => row.demo_showcase_key)).size, count);
     const definition = schema.match(new RegExp(`CREATE TABLE ${table} \\(([\\s\\S]*?)\\n\\)`))[1];
     assert.match(definition, /demo_showcase_key VARCHAR\(64\) NULL DEFAULT NULL/);
-    assert.match(definition, /UNIQUE KEY \w+ \(user_id, demo_showcase_key\)/);
+    assert.match(definition, /CONSTRAINT \w+ UNIQUE \(user_id, demo_showcase_key\)/);
   }
 });
 

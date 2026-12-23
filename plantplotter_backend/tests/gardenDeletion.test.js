@@ -12,21 +12,21 @@ let acquisitions;
 let acquisitionError;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  async getConnection() {
+  async connect() {
     acquisitions += 1;
     if (acquisitionError) throw acquisitionError;
     return connection;
   },
-  async execute(raw, params) {
+  async query(raw, params) {
     const sql = raw.replace(/\s+/g, ' ').trim();
-    if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') {
-      return [[{ session_version: 0 }]];
+    if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') {
+      return { rows: [{ session_version: 0 }] };
     }
-    if (sql === 'SELECT record.demo_showcase_key, owner.email FROM gardens record JOIN users owner ON owner.id = record.user_id WHERE record.id = ? AND record.user_id = ?') {
-      return [connection.persisted.gardens
+    if (sql === 'SELECT record.demo_showcase_key, owner.email FROM gardens record JOIN users owner ON owner.id = record.user_id WHERE record.id = $1 AND record.user_id = $2') {
+      return { rows: connection.persisted.gardens
         .filter(row => row.id === Number(params[0]) && row.user_id === params[1])
         .map(row => ({ demo_showcase_key: row.demo_showcase_key ?? null,
-          email: row.user_id === 7 ? 'demo@plantplotter.com' : 'gardener@example.com' }))];
+          email: row.user_id === 7 ? 'demo@plantplotter.com' : 'gardener@example.com' })) };
     }
     assert.fail(`Deletion must use its transaction connection: ${sql}`);
   }
@@ -58,11 +58,11 @@ const originalData = {
   garden_tasks: [{ id: 91, garden_id: 4, user_id: 12 }, { id: 92, garden_id: 5, user_id: 99 }],
   garden_activities: [{ id: 101, garden_id: 4, user_id: 12 }, { id: 102, garden_id: 5, user_id: 99 }]
 };
-const databaseError = (code = 'ER_TEST_FAILURE') => Object.assign(new Error('Simulated database failure'), { code });
+const databaseError = (code = 'XX000') => Object.assign(new Error('Simulated database failure'), { code });
 
 // SQL and cascades change a private transaction copy; only commit publishes it.
 // Faults after child cleanup deliberately exercise rollback preservation. This
-// double does not verify MySQL's actual cascade execution or locking behavior.
+// double does not verify PostgreSQL's actual cascade execution or locking behavior.
 const transactionConnection = (options = {}) => {
   let persisted = structuredClone(options.data ?? originalData);
   let pending;
@@ -78,21 +78,24 @@ const transactionConnection = (options = {}) => {
       failAt('begin');
       pending = structuredClone(persisted);
     },
-    async execute(raw, params) {
-      assert.ok(pending, 'SQL must execute inside the transaction');
+    async query(raw, params) {
+      if (raw === 'BEGIN') return this.beginTransaction();
+      if (raw === 'COMMIT') return this.commit();
+      if (raw === 'ROLLBACK') return this.rollback();
+      assert.ok(pending, 'SQL must run inside the transaction');
       const sql = raw.replace(/\s+/g, ' ').trim();
       const gardenId = Number(params[0]);
-      if (sql === 'SELECT id FROM gardens WHERE id = ? AND user_id = ? FOR UPDATE') {
+      if (sql === 'SELECT id FROM gardens WHERE id = $1 AND user_id = $2 FOR UPDATE') {
         events.push('ownership');
         failAt('ownership');
-        return [pending.gardens.filter(row => row.id === gardenId && row.user_id === params[1])];
+        return { rows: pending.gardens.filter(row => row.id === gardenId && row.user_id === params[1]) };
       }
-      if (sql === 'SELECT id FROM planted_items WHERE garden_id = ? FOR UPDATE') {
+      if (sql === 'SELECT id FROM planted_items WHERE garden_id = $1 FOR UPDATE') {
         events.push('plants');
         failAt('plants');
-        return [pending.planted_items.filter(row => row.garden_id === gardenId).map(row => ({ id: row.id }))];
+        return { rows: pending.planted_items.filter(row => row.garden_id === gardenId).map(row => ({ id: row.id })) };
       }
-      assert.equal(sql, 'DELETE FROM gardens WHERE id = ? AND user_id = ?');
+      assert.equal(sql, 'DELETE FROM gardens WHERE id = $1 AND user_id = $2');
       events.push('delete');
       failAt('delete');
       assert.ok(pending.gardens.some(row => row.id === gardenId && row.user_id === params[1]));
@@ -101,9 +104,9 @@ const transactionConnection = (options = {}) => {
       }
       events.push('dependent-cleanup');
       failAt('after-cleanup');
-      if (options.zeroAffectedRows) return [{ affectedRows: 0 }];
+      if (options.zeroAffectedRows) return { rowCount: 0 };
       pending.gardens = pending.gardens.filter(row => row.id !== gardenId);
-      return [{ affectedRows: 1 }];
+      return { rowCount: 1 };
     },
     async commit() {
       events.push('commit');
@@ -116,8 +119,7 @@ const transactionConnection = (options = {}) => {
       if (options.rollbackError) throw options.rollbackError;
       pending = undefined;
     },
-    release() { events.push('release'); },
-    destroy() { events.push('destroy'); pending = undefined; }
+    release(discard) { events.push(discard ? 'destroy' : 'release'); pending = undefined; }
   };
 };
 

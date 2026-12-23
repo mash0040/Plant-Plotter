@@ -42,7 +42,7 @@ test('classifies temporary database outage error codes', () => {
     'ETIMEDOUT',
     'EHOSTUNREACH',
     'ENETUNREACH',
-    'PROTOCOL_CONNECTION_LOST'
+    'DB_QUEUE_FULL', '08006', '53300', '57P01'
   ];
 
   for (const code of temporaryCodes) {
@@ -51,13 +51,13 @@ test('classifies temporary database outage error codes', () => {
 });
 
 test('does not classify SQL and application errors as temporary outages', () => {
-  assert.equal(isTemporaryDatabaseUnavailableError({ code: 'ER_BAD_FIELD_ERROR' }), false);
-  assert.equal(isTemporaryDatabaseUnavailableError({ code: 'ER_PARSE_ERROR' }), false);
+  assert.equal(isTemporaryDatabaseUnavailableError({ code: '42703' }), false);
+  assert.equal(isTemporaryDatabaseUnavailableError({ code: '42601' }), false);
 });
 
-test('classifies mysql2 pool queue saturation as a temporary outage', () => {
+test('classifies pg pool acquisition timeout as a temporary outage', () => {
   assert.equal(
-    isTemporaryDatabaseUnavailableError(new Error('Queue limit reached.')),
+    isTemporaryDatabaseUnavailableError(new Error('timeout exceeded when trying to connect')),
     true
   );
 });
@@ -72,7 +72,7 @@ test('classifies wrapped temporary database outage errors through cause', () => 
 
 test('does not classify wrapped SQL errors as temporary outages', () => {
   const error = new Error('Database query failed', {
-    cause: { code: 'ER_BAD_FIELD_ERROR' }
+    cause: { code: '42703' }
   });
 
   assert.equal(isTemporaryDatabaseUnavailableError(error), false);
@@ -81,7 +81,7 @@ test('does not classify wrapped SQL errors as temporary outages', () => {
 test('does not classify SQL errors as temporary outages even with a temporary cause', () => {
   assert.equal(
     isTemporaryDatabaseUnavailableError({
-      code: 'ER_BAD_FIELD_ERROR',
+      code: '42703',
       cause: { code: 'ECONNRESET' }
     }),
     false

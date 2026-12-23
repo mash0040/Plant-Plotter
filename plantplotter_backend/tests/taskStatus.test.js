@@ -13,11 +13,11 @@ let connection;
 let acquisitions;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute: async (sql) => {
-    assert.equal(sql, 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE');
-    return [[{ session_version: 0 }]];
+  query: async (sql) => {
+    assert.equal(sql, 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE');
+    return { rows: [{ session_version: 0 }] };
   },
-  getConnection: async () => { acquisitions += 1; return connection; }
+  connect: async () => { acquisitions += 1; return connection; }
 } };
 const taskRouter = require('../routes/task');
 const { requireCsrfProtection } = require('../middleware/csrfProtection');
@@ -52,26 +52,29 @@ const scriptConnection = steps => {
     async commit() { events.push('commit'); },
     async rollback() { events.push('rollback'); },
     release() { events.push('release'); },
-    async execute(sql, params) {
-      events.push('execute');
+    async query(sql, params) {
+      if (sql === 'BEGIN') return this.beginTransaction();
+      if (sql === 'COMMIT') return this.commit();
+      if (sql === 'ROLLBACK') return this.rollback();
+      events.push('query');
       const step = steps.shift();
       assert.ok(step, `Unexpected SQL: ${sql}`);
       return step(sql, params);
     },
-    assertFinished() { assert.equal(steps.length, 0, 'All expected SQL must execute'); }
+    assertFinished() { assert.equal(steps.length, 0, 'All expected SQL must query'); }
   };
 };
 
 const selectTask = (task, { lock = true, userId = 12, id = '9' } = {}) => (sql, params) => {
-  assert.equal(sql, `SELECT * FROM garden_tasks WHERE id = ? AND user_id = ?${lock ? ' FOR UPDATE' : ''}`);
+  assert.equal(sql, `SELECT * FROM garden_tasks WHERE id = $1 AND user_id = $2${lock ? ' FOR UPDATE' : ''}`);
   assert.deepEqual(params, [id, userId]);
-  return [task ? [task] : []];
+  return { rows: task ? [task] : [] };
 };
 const updateStatus = (status, timestampSql) => (sql, params) => {
   assert.equal(sql.replace(/\s+/g, ' ').trim(),
-    `UPDATE garden_tasks SET status = ?, completed_at = ${timestampSql} WHERE id = ? AND user_id = ?`);
+    `UPDATE garden_tasks SET status = $1, completed_at = ${timestampSql} WHERE id = $2 AND user_id = $3`);
   assert.deepEqual(params, [status, '9', 12]);
-  return [{ affectedRows: 1 }];
+  return { rowCount: 1 };
 };
 
 const request = async (body, { userId = 12, id = 9, method = 'PATCH', csrf = true } = {}) => {
@@ -96,7 +99,7 @@ test('completes an owned legacy task with status only and records the timestamp'
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, { ...completed, isDeletionProtected: false });
   connection.assertFinished();
-  assert.deepEqual(connection.events, ['begin', 'execute', 'execute', 'execute', 'commit', 'release']);
+  assert.deepEqual(connection.events, ['begin', 'query', 'query', 'query', 'commit', 'release']);
 });
 
 test('repeated completion preserves its timestamp and creates no extra recurrence', async () => {
@@ -155,7 +158,7 @@ for (const options of [{ userId: 99 }, { id: 999 }]) {
     const response = await request({ status: 'completed' }, options);
     assert.equal(response.status, 404);
     assert.deepEqual(response.body, { message: 'Task not found', code: 'TASK_NOT_FOUND' });
-    assert.deepEqual(connection.events, ['begin', 'execute', 'rollback', 'release']);
+    assert.deepEqual(connection.events, ['begin', 'query', 'rollback', 'release']);
   });
 }
 
@@ -171,7 +174,7 @@ for (const [pattern, nextDate] of [['daily', '2099-09-11'], ['every-2-days', '20
         assert.deepEqual(params, [12, 4, task.title, task.description, nextDate, 'medium', 'Basil',
           'water', 10, true, pattern, task.notes]);
         assert.ok(!connection.events.includes('commit'));
-        return [{ insertId: 10 }];
+        return { rows: [{ id: 10 }], rowCount: 1 };
       },
       selectTask(completed, { lock: false }),
       selectTask(completed), updateStatus('completed', 'COALESCE(completed_at, NOW())'),
@@ -189,7 +192,7 @@ test('invalid scheduling metadata gives a recoverable error before changing the 
   const response = await request({ status: 'completed' });
   assert.equal(response.status, 400);
   assert.match(response.body.message, /Edit this recurring task/);
-  assert.deepEqual(connection.events, ['begin', 'execute', 'rollback', 'release']);
+  assert.deepEqual(connection.events, ['begin', 'query', 'rollback', 'release']);
 });
 
 test('a failure to create the next occurrence rolls back completion and releases the connection', async () => {
@@ -227,14 +230,14 @@ for (const notes of ['New care instructions', '', null, undefined]) {
     connection = scriptConnection([
       selectTask(task),
       (sql, params) => {
-        assert.match(sql, /notes = \?/);
+        assert.match(sql, /notes = \$\d+/);
         assert.equal(params[10], expectedNotes);
-        return [{ affectedRows: 1 }];
+        return { rowCount: 1 };
       },
       (sql, params) => {
         assert.match(sql, /recurring_pattern,\s+notes, created_at/);
         assert.equal(params[11], expectedNotes);
-        return [{ insertId: 10 }];
+        return { rows: [{ id: 10 }], rowCount: 1 };
       },
       selectTask({ ...task, status: 'completed', notes: expectedNotes }, { lock: false })
     ]);
@@ -252,10 +255,10 @@ for (const status of ['completed', 'pending']) {
       selectTask(task),
       (sql, params) => {
         assert.match(sql, new RegExp(`completed_at = ${status === 'completed' ? 'NOW\\(\\)' : 'NULL'}`));
-        assert.match(sql, /WHERE id = \? AND user_id = \?/);
+        assert.match(sql, /WHERE id = \$\d+ AND user_id = \$\d+/);
         assert.equal(params[4], status);
         assert.deepEqual(params.slice(-2), ['9', 12]);
-        return [{ affectedRows: 1 }];
+        return { rowCount: 1 };
       },
       selectTask({ ...task, status }, { lock: false })
     ]);

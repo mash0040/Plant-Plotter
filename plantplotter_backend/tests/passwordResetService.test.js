@@ -15,37 +15,37 @@ const createFakeDb = (initialUsers = [], { beforePasswordUpdate = async () => {}
   return {
     users,
     calls,
-    async execute(query, params = []) {
+    async query(query, params = []) {
       calls.push({ query, params });
 
-      if (query.includes('SELECT id, email FROM users WHERE email = ?')) {
+      if (query.includes('SELECT id, email FROM users WHERE lower(btrim(email)) = $1')) {
         const email = params[0];
-        return [users.filter(user => user.email === email && user.is_active !== false)];
+        return { rows: users.filter(user => user.email === email && user.is_active !== false) };
       }
 
-      if (query.includes('SET reset_password_token_hash = ?')) {
+      if (query.includes('SET reset_password_token_hash = $1')) {
         const [tokenHash, expiresAt, userId] = params;
         const user = users.find(item => item.id === userId);
         if (user) {
           user.reset_password_token_hash = tokenHash;
           user.reset_password_expires = expiresAt;
         }
-        return [{ affectedRows: user ? 1 : 0 }];
+        return { rowCount: user ? 1 : 0 };
       }
 
-      if (query.includes('WHERE reset_password_token_hash = ?')) {
+      if (query.includes('WHERE reset_password_token_hash = $1')) {
         const tokenHash = params[0];
         const user = users.find(item => item.reset_password_token_hash === tokenHash);
-        return [user ? [{
+        return { rows: user ? [{
           id: user.id,
           email: user.email,
           reset_password_expires: user.reset_password_expires
-        }] : []];
+        }] : [] };
       }
 
-      if (query.includes('SET password_hash = ?')) {
+      if (query.includes('SET password_hash = $1')) {
         assert.match(query, /session_version = session_version \+ 1/);
-        assert.match(query, /WHERE id = \?\s+AND reset_password_token_hash = \?\s+AND reset_password_expires > \?/);
+        assert.match(query, /WHERE id = \$\d+\s+AND reset_password_token_hash = \$\d+\s+AND reset_password_expires > \$\d+/);
         const [passwordHash, userId, tokenHash, consumedAt] = params;
         await beforePasswordUpdate();
         // Model one atomic conditional UPDATE, with no yield between matching and mutation.
@@ -59,7 +59,7 @@ const createFakeDb = (initialUsers = [], { beforePasswordUpdate = async () => {}
           user.reset_password_token_hash = null;
           user.reset_password_expires = null;
         }
-        return [{ affectedRows: user ? 1 : 0 }];
+        return { rowCount: user ? 1 : 0 };
       }
 
       throw new Error(`Unexpected query: ${query}`);
@@ -204,7 +204,7 @@ test('a consumed token cannot be reused to change the password again', async () 
 
   assert.deepEqual(result, invalidResetResponse);
   assert.deepEqual(fakeDb.users[0], savedUser);
-  assert.equal(fakeDb.calls.filter(call => call.query.includes('SET password_hash = ?')).length, 1);
+  assert.equal(fakeDb.calls.filter(call => call.query.includes('SET password_hash = $1')).length, 1);
 });
 
 test('competing requests that both validate a token allow only one password change', { timeout: 5000 }, async () => {
@@ -250,7 +250,7 @@ for (const consumedAt of ['2026-01-01T00:30:00.000Z', '2026-01-01T00:31:00.000Z'
     assert.deepEqual(result, invalidResetResponse);
     assert.equal(clockReads, 2);
     assert.deepEqual(fakeDb.users[0], original);
-    assert.equal(fakeDb.calls.filter(call => call.query.includes('SET password_hash = ?')).length, 1);
+    assert.equal(fakeDb.calls.filter(call => call.query.includes('SET password_hash = $1')).length, 1);
   });
 }
 

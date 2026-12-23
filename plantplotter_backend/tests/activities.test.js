@@ -9,14 +9,14 @@ process.env.NODE_ENV = 'development';
 
 // Use the real routes, authentication and CSRF middleware with a scripted DB.
 let queries;
-let execute;
+let query;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute: async (sql, params) => {
+  query: async (sql, params) => {
     // Keep activity-query assertions separate from the authentication lookup.
-    if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') return [[{ session_version: 0 }]];
+    if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') return { rows: [{ session_version: 0 }] };
     queries.push({ sql, params });
-    return execute(sql, params);
+    return query(sql, params);
   }
 } };
 const router = require('../routes/activities');
@@ -36,7 +36,7 @@ before(async () => {
 after(async () => { await new Promise(resolve => server.close(resolve)); });
 beforeEach(() => {
   queries = [];
-  execute = () => { throw new Error('Unexpected database query'); };
+  query = () => { throw new Error('Unexpected database query'); };
 });
 
 const request = async (method, body, { userId = 12, csrf = true } = {}) => {
@@ -65,21 +65,21 @@ for (const method of ['POST', 'PUT']) {
   for (const [input, stored] of [['09:15', '09:15:00'], ['00:00', '00:00:00'], ['23:59:59', '23:59:59'], [null, null], ['', null]]) {
     test(`${method} persists explicit performed time ${JSON.stringify(input)} without replacing the creation timestamp`, async () => {
       const saved = { ...activity, id: 15, activity_time: stored, created_at: '2026-09-11T17:30:00.000Z' };
-      execute = (sql, params) => {
-        if (queries.length === 1) return [[{ id: 15 }]];
+      query = (sql, params) => {
+        if (queries.length === 1) return { rows: [{ id: 15 }] };
         if (queries.length === 2) {
           if (method === 'POST') {
             assert.equal(params[6], stored);
             assert.match(sql, /created_at/);
           } else {
-            assert.match(sql, /activity_time = \?/);
+            assert.match(sql, /activity_time = \$\d+/);
             assert.doesNotMatch(sql, /created_at/);
             assert.equal(params[4], stored);
             assert.deepEqual(params.slice(5), ['15', 12]);
           }
-          return [{ insertId: 15, affectedRows: 1 }];
+          return { rows: [{ id: 15 }], rowCount: 1 };
         }
-        return [[saved]];
+        return { rows: [saved] };
       };
       const response = await request(method, { ...activity, activity_time: input });
       assert.equal(response.status, method === 'POST' ? 201 : 200);
@@ -101,11 +101,11 @@ for (const method of ['POST', 'PUT']) {
     test(`${method} accepts ${type} and returns the authoritative saved activity`, async () => {
       const saved = { ...activity, id: 15, user_id: 12, activity_type: type,
         activity_time: '23:58:12', created_at: '2026-09-06T03:58:12.000Z' };
-      execute = (sql, params) => {
+      query = (sql, params) => {
         if (queries.length === 1) {
-          assert.match(sql, /WHERE id = \? AND user_id = \?/);
+          assert.match(sql, /WHERE id = \$\d+ AND user_id = \$\d+/);
           assert.deepEqual(params, [method === 'POST' ? 7 : '15', 12]);
-          return [[{ id: method === 'POST' ? 7 : 15 }]];
+          return { rows: [{ id: method === 'POST' ? 7 : 15 }] };
         }
         if (queries.length === 2) {
           if (method === 'POST') {
@@ -116,12 +116,12 @@ for (const method of ['POST', 'PUT']) {
             assert.match(sql, /UPDATE garden_activities/);
             assert.deepEqual(params, [type, 'Basil', 'Near the fence', '2026-09-05', '15', 12]);
           }
-          return [{ insertId: 15, affectedRows: 1 }];
+          return { rows: [{ id: 15 }], rowCount: 1 };
         }
         assert.equal(queries.length, 3);
-        assert.match(sql, /SELECT \* FROM garden_activities WHERE id = \? AND user_id = \?/);
+        assert.match(sql, /SELECT \* FROM garden_activities WHERE id = \$\d+ AND user_id = \$\d+/);
         assert.deepEqual(params, [method === 'POST' ? 15 : '15', 12]);
-        return [[saved]];
+        return { rows: [saved] };
       };
       const response = await request(method, { ...activity, activity_type: type });
       assert.equal(response.status, method === 'POST' ? 201 : 200);
@@ -131,10 +131,10 @@ for (const method of ['POST', 'PUT']) {
   }
 
   test(`${method} keeps ownership and not-found checks`, async () => {
-    execute = (sql, params) => {
-      assert.match(sql, /WHERE id = \? AND user_id = \?/);
+    query = (sql, params) => {
+      assert.match(sql, /WHERE id = \$\d+ AND user_id = \$\d+/);
       assert.equal(params[1], 99);
-      return [[]];
+      return { rows: [] };
     };
     const response = await request(method, activity, { userId: 99 });
     assert.equal(response.status, 404);
@@ -149,8 +149,18 @@ for (const method of ['POST', 'PUT']) {
   });
 }
 
+test('POST rejects malformed garden IDs before ownership or write queries', async () => {
+  for (const garden_id of ['1abc', '1.0', -1, 2147483648, true, [1], { id: 1 }]) {
+    const response = await request('POST', { ...activity, garden_id });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.code, 'VALIDATION_ERROR');
+    assert.ok(response.body.errors.garden_id);
+    assert.equal(queries.length, 0);
+  }
+});
+
 test('POST reports database unavailability without attempting a mutation', async () => {
-  execute = () => { throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' }); };
+  query = () => { throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' }); };
   const response = await request('POST', activity);
   assert.equal(response.status, 503);
   assert.equal(response.body.code, 'SERVICE_UNAVAILABLE');

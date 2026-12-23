@@ -123,7 +123,7 @@ or provider failures. Production must use `SIGNUP_EMAIL_MODE=email` (or omit it)
 and a configured email provider. Never run a deployed API with `NODE_ENV=development`.
 Passwords and signup-cookie credentials are not printed even in console mode.
 
-MySQL row locks serialize code verification, resend, and address changes. Verification
+PostgreSQL row locks serialize code verification, resend, and address changes. Verification
 inserts one verified user and consumes the attempt in one transaction. The unique
 user email constraint remains authoritative. Consumption erases the pending password
 hash and code verifier. Replays never issue another session. If the verification
@@ -139,7 +139,7 @@ resend after the cooldown. An older code is invalidated when a resend is reserve
 it remains invalid if that send fails. Retry requests must be explicit. The existing
 Resend/SendGrid configuration is reused, with a 10-second provider timeout.
 
-Signup limits are persisted in MySQL and apply across API instances and restarts:
+Signup limits are persisted in PostgreSQL and apply across API instances and restarts:
 
 | Limit | Bound |
 | --- | --- |
@@ -158,7 +158,7 @@ the trusted proxy described above. Budget identities are hashed.
 Attempts expire after 24 hours and never reserve an email in `users`. Each signup
 start deletes at most 100 expired attempts and 100 expired budget rows using expiry
 indexes. Rows may remain at rest while there is no signup traffic; expiry is checked
-on every operation. See the [signup migration and deployment instructions](plantplotter_db/README.md#email-verification-before-account-creation).
+on every operation. See the [signup setup instructions](plantplotter_db/README.md#email-verification-before-account-creation).
 
 ## Password Reset
 
@@ -172,7 +172,7 @@ A successful reset increments `users.session_version` in the same conditional da
 
 Requesting a reset link, invalid/expired/reused links, validation failures, and failed password updates do not increment the version. Any future password-changing flow must increment it atomically with the password change as well.
 
-See the [database migration instructions](plantplotter_db/README.md#migrations) for existing-database upgrades and deployment order. All API instances must enforce session-version checks; cookies without a version require a new sign-in.
+Follow the [fresh database cutover instructions](plantplotter_db/README.md#hosted-cutover). All API instances must enforce session-version checks; cookies without a version require a new sign-in.
 
 ## Account Deletion
 
@@ -220,12 +220,17 @@ and the shared plant catalogue. It restores showcase keys, runs in one
 transaction, refuses inconsistent cross-owner tracker data, and closes its
 connection on success or failure. It is an operator command, not a public API.
 
-Existing databases need the [showcase protection migration](plantplotter_db/README.md#showcase-deletion-protection)
-before deploying this API. No additional environment variable is needed.
+The PostgreSQL schema includes the [showcase protection keys](plantplotter_db/README.md#showcase-deletion-protection).
 Protection assumes the seeded demo address is
 still assigned to the shared account; this change does not repair an account
 that was already renamed or deleted. Database administrators must preserve the
 reserved identity when maintaining the demo account.
+
+## Fresh database cutover
+
+Stop old API instances and rotate `JWT_SECRET` on all instances **before serving requests against a fresh database**. A reused numeric user ID and session version can match an old cookie. Never reuse an old signing secret on rollback. Users must sign in again and restart pending signups.
+
+Production requires verified PostgreSQL TLS for both API and restore connections. Use the provider DNS hostname, enable `DB_SSL` and `DB_SSL_REJECT_UNAUTHORIZED`, and use the Node trust store or a mounted CA file. See [connection settings](plantplotter_db/README.md#connection-settings).
 
 ## Session Limitations
 
