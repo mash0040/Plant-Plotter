@@ -79,11 +79,18 @@ Prerequisites: Node.js 22, npm, and PostgreSQL 16 with the psql client and a rol
 
    Open [localhost:3000](http://localhost:3000). The API runs at `http://localhost:5001/api`. To run each service separately, use `npm run dev:frontend` and `npm run dev:backend` in separate terminals.
 
+## Dependency installs
+
+The repository root `package-lock.json` is authoritative for both npm workspaces. Use `npm ci` at the root for a clean local or CI install. For the API alone, run `npm ci --workspace=plantplotter_backend` from the root. Keep the full repository layout so npm can discover the workspace.
+
+On Render's native Node runtime, `npm install` from `plantplotter_backend/` uses the same root lockfile. If the service root is `plantplotter_backend/`, changing only the root lockfile won't trigger an automatic deployment unless the [Render build filters](https://render.com/docs/monorepo-support) include it. Check whether a deploy started and arrange a manual deploy if needed.
+
 ## Checks
 
 Run from the repository root:
 
 ```sh
+npm audit --omit=dev --workspace=plantplotter_backend
 npm test --workspace=plantplotter
 npm test --workspace=plantplotter_backend
 node plantplotter_backend/scripts/validateFreshDatabase.js  # requires Docker
