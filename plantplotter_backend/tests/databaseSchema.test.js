@@ -37,40 +37,21 @@ test('garden deletion cascades to planted items, tasks, and activities', () => {
   }
 });
 
-test('fresh reset, session, and notes columns match established upgrade definitions', () => {
-  for (const [file, name] of [
-    ['password_reset_migration.sql', 'users'],
-    ['session_version_migration.sql', 'users'],
-    ['task_notes_migration.sql', 'garden_tasks']
-  ]) {
-    const additions = [...readSql(file).matchAll(/ADD COLUMN ([^;'\r\n]+)/g)];
-    assert.ok(additions.length, `No column additions found in ${file}`);
-    for (const [, addition] of additions) {
-      const definition = addition.replace(/\s+AFTER\s+\w+$/i, '');
-      assert.ok(normalize(table(name)).includes(normalize(definition)), `${file}: ${definition}`);
-    }
-  }
-});
-
-test('fresh schema includes each established reset and performance index', () => {
-  const indexes = [...(readSql('password_reset_migration.sql') + readSql('performance_indexes.sql'))
-    .matchAll(/CREATE INDEX (\w+) ON (\w+) \(([^)]+)\)/g)];
-  assert.equal(indexes.length, 7);
-  for (const [, index, name, columns] of indexes) {
-    assert.ok(normalize(table(name)).includes(normalize(`INDEX ${index} (${columns})`)), index);
-  }
-});
-
-test('fresh task types and recurrence constraint match upgrade contracts', () => {
-  const types = readSql('task_type_options_migration.sql').match(/MODIFY (task_type ENUM\([\s\S]+?\) NOT NULL)/);
-  const constraint = readSql('task_recurrence_migration.sql').match(/ADD (CONSTRAINT[\s\S]+?);/);
-  assert.ok(types);
-  assert.ok(constraint);
-  // Ignore whitespace around enum punctuation as well as indentation.
-  const compact = (value) => normalize(value).replace(/\s*([(),])\s*/g, '$1');
-  assert.ok(compact(table('garden_tasks')).includes(compact(types[1])));
-  assert.ok(compact(table('garden_tasks')).includes(compact(constraint[1])));
+test('fresh schema enforces account, signup, task and index contracts', () => {
+  assert.match(table('users'), /session_version INTEGER CHECK \(session_version >= 0\) NOT NULL DEFAULT 0/);
+  assert.match(table('users'), /reset_password_expires TIMESTAMPTZ/);
+  assert.match(table('pending_signups'), /credential_hash CHAR\(64\) NOT NULL UNIQUE/);
+  assert.match(table('signup_limits'), /bucket_key VARCHAR\(100\) PRIMARY KEY/);
+  assert.match(table('garden_tasks'), /notes VARCHAR\(2000\)/);
   assert.match(table('garden_tasks'), /is_recurring BOOLEAN NOT NULL DEFAULT FALSE/);
+  assert.match(table('garden_tasks'), /recurring_pattern IS NOT NULL AND recurring_pattern IN \('daily', 'every-2-days', 'weekly', 'monthly'\)/);
+  assert.match(table('garden_tasks'), /task_type IN \('water', 'fertilize', 'harvest', 'plant', 'prune', 'weed', 'inspect', 'treat', 'other', 'maintenance'\)/);
+  for (const index of [
+    'users (reset_password_token_hash)', 'gardens (user_id, updated_at)',
+    'planted_items (garden_id, created_at)', 'plant_library (name)',
+    'plant_library (category, name)', 'garden_tasks (user_id, garden_id, due_date)',
+    'garden_activities (user_id, garden_id, activity_date, activity_time)'
+  ]) assert.ok(normalize(schema).includes(' on ' + index + ';'), index);
 });
 
 test('setup docs distinguish fresh installation from every retained upgrade file', () => {
@@ -78,9 +59,9 @@ test('setup docs distinguish fresh installation from every retained upgrade file
   const fresh = docs.split('## Fresh Installation')[1]?.split('## Migrations')[0];
   assert.ok(fresh);
   assert.match(fresh, /Fresh installations must skip all upgrade migrations/);
-  assert.match(fresh, /< plantPlotterSchema\.sql/);
-  assert.match(fresh, /< data_instance\.sql/);
-  assert.doesNotMatch(fresh, /< \w*migration\.sql|< performance_indexes\.sql/);
+  assert.match(fresh, /-f plantplotter_db\/plantPlotterSchema\.sql/);
+  assert.match(fresh, /-f plantplotter_db\/data_instance\.sql/);
+  assert.doesNotMatch(fresh, /-f .*?(?:migration|performance_indexes)\.sql/);
   for (const file of readdirSync(databaseDir).filter(name => name.endsWith('.sql'))) {
     assert.ok(docs.includes(`\`${file}\``), `Undocumented SQL file: ${file}`);
   }

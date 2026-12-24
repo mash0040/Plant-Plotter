@@ -8,10 +8,10 @@ const { sendErrorResponse } = require('../utils/apiErrorResponse');
 // Helper function to safely parse JSON or comma-separated string
 const safeParseField = (field) => {
   if (!field) return [];
-  
+
   // If it's already an array, return it
   if (Array.isArray(field)) return field;
-  
+
   // If it's a string
   if (typeof field === 'string') {
     // Try to parse as JSON first
@@ -23,15 +23,15 @@ const safeParseField = (field) => {
       return field.split(',').map(item => item.trim()).filter(item => item.length > 0);
     }
   }
-  
+
   return [];
 };
 
 // GET /api/plants - Get plant library
 router.get('/', verifyToken, async (req, res) => {
-  try {  
-    const [plants] = await db.execute(`
-      SELECT 
+  try {
+    const { rows: plants } = await db.query(`
+      SELECT
         id,
         name,
         emoji,
@@ -47,8 +47,8 @@ router.get('/', verifyToken, async (req, res) => {
         difficulty,
         planting_depth,
         description
-      FROM plant_library 
-      ORDER BY category, name
+      FROM plant_library
+      ORDER BY array_position(ARRAY['vegetables','herbs','fruits','flowers','other'], category), name
     `);
 
     // Transform the data to ensure proper JSON formatting
@@ -88,16 +88,16 @@ router.get('/', verifyToken, async (req, res) => {
 
     res.json(transformedPlants);
   } catch (error) {
-    console.error('Error fetching plant library:', error);
+    console.error('Error fetching plant library:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to fetch plant library' });
   }
 });
 
 // GET /api/plants/:id - Get specific plant
 router.get('/:id', verifyToken, async (req, res) => {
-  try {   
-    const [plant] = await db.execute(
-      'SELECT * FROM plant_library WHERE id = ?',
+  try {
+    const { rows: plant } = await db.query(
+      'SELECT * FROM plant_library WHERE id = $1',
       [req.params.id]
     );
 
@@ -120,7 +120,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 
     res.json(transformedPlant);
   } catch (error) {
-    console.error('Error fetching plant:', error);
+    console.error('Error fetching plant:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to fetch plant' });
   }
 });

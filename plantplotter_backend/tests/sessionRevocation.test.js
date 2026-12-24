@@ -18,51 +18,51 @@ const dbPath = require.resolve('../config/db');
 // Stateful SQL double with real controllers, hashing, JWTs, cookie and CSRF middleware.
 // The reset models one conditional atomic UPDATE; no live database is changed.
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  getConnection: async () => {
-    const connection = await signupDb.getConnection();
+  connect: async () => {
+    const connection = await signupDb.connect();
     const commit = connection.commit;
     connection.commit = async () => { await commit(); users = signupDb.state.users; };
     return connection;
   },
-  execute: async (sql, params) => {
-    if (sql.includes('pending_signups') || sql.includes('signup_limits')) return signupDb.execute(sql, params);
+  query: async (sql, params) => {
+    if (sql.includes('pending_signups') || sql.includes('signup_limits')) return signupDb.query(sql, params);
     if (sql.startsWith('SELECT session_version FROM users')) {
-      assert.equal(sql, 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE');
-      return [users.filter(user => user.id === params[0] && user.is_active)
-        .map(user => ({ session_version: user.session_version }))];
+      assert.equal(sql, 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE');
+      return { rows: users.filter(user => user.id === params[0] && user.is_active)
+        .map(user => ({ session_version: user.session_version })) };
     }
-    if (sql.startsWith('SELECT') && sql.includes('WHERE email = ?')) {
+    if (sql.startsWith('SELECT') && sql.includes('WHERE lower(btrim(email)) = $1')) {
       const found = users.filter(user => user.email === params[0] && user.is_active).map(user => ({ ...user }));
       if (sql.includes('password_hash') && pauseLogin) await pauseLogin();
-      return [found];
+      return { rows: found };
     }
     if (sql.startsWith('INSERT INTO users')) {
-      assert.match(sql, /session_version, created_at, updated_at\) VALUES \(\?, \?, \?, \?, 0, NOW\(\), NOW\(\)\)/);
+      assert.match(sql, /session_version, created_at, updated_at\) VALUES \(\$\d+, \$\d+, \$\d+, \$\d+, 0, NOW\(\), NOW\(\)\)/);
       const [username, email, password_hash, is_active] = params;
       const id = users.length + 1;
       users.push({ id, username, email, password_hash, is_active, session_version: 0 });
-      return [{ insertId: id }];
+      return { rows: [{ id: id }], rowCount: 1 };
     }
-    if (sql.includes('SET reset_password_token_hash = ?')) {
+    if (sql.includes('SET reset_password_token_hash = $1')) {
       const user = users.find(user => user.id === params[2]);
       user.reset_password_token_hash = params[0];
       user.reset_password_expires = params[1];
-      return [{ affectedRows: 1 }];
+      return { rowCount: 1 };
     }
-    if (sql.startsWith('SELECT') && sql.includes('WHERE reset_password_token_hash = ?')) {
-      return [users.filter(user => user.reset_password_token_hash === params[0]).map(user => ({ ...user }))];
+    if (sql.startsWith('SELECT') && sql.includes('WHERE reset_password_token_hash = $1')) {
+      return { rows: users.filter(user => user.reset_password_token_hash === params[0]).map(user => ({ ...user })) };
     }
-    assert.match(sql, /SET password_hash = \?,\s+session_version = session_version \+ 1,/);
-    assert.match(sql, /WHERE id = \?\s+AND reset_password_token_hash = \?\s+AND reset_password_expires > \?/);
+    assert.match(sql, /SET password_hash = \$\d+,\s+session_version = session_version \+ 1,/);
+    assert.match(sql, /WHERE id = \$\d+\s+AND reset_password_token_hash = \$\d+\s+AND reset_password_expires > \$\d+/);
     const [hash, id, tokenHash, now] = params;
     const user = users.find(user => user.id === id && user.reset_password_token_hash === tokenHash
       && user.reset_password_expires > now);
-    if (!user) return [{ affectedRows: 0 }];
+    if (!user) return { rowCount: 0 };
     user.password_hash = hash;
     user.session_version += 1;
     user.reset_password_token_hash = null;
     user.reset_password_expires = null;
-    return [{ affectedRows: 1 }];
+    return { rowCount: 1 };
   }
 } };
 const emailPath = require.resolve('../utils/emailService');
@@ -138,7 +138,7 @@ for (const [label, password] of [
     const original = structuredClone(users);
     const hash = t.mock.method(bcrypt, 'hash', () => assert.fail('Must reject before hashing'));
     const compare = t.mock.method(bcrypt, 'compare', () => assert.fail('Must reject before comparison'));
-    const execute = t.mock.method(require('../config/db'), 'execute', () => assert.fail('Must reject before database work'));
+    const query = t.mock.method(require('../config/db'), 'query', () => assert.fail('Must reject before database work'));
     for (const response of [
       await request('register', { username: 'Boundary gardener', email: 'boundary@example.com', password }),
       await reset(token, password)
@@ -148,7 +148,7 @@ for (const [label, password] of [
     }
     assert.equal(hash.mock.callCount(), 0);
     assert.equal(compare.mock.callCount(), 0);
-    assert.equal(execute.mock.callCount(), 0);
+    assert.equal(query.mock.callCount(), 0);
     assert.deepEqual(users, original, 'Invalid passwords preserve reset tokens, hashes and sessions');
     t.mock.restoreAll();
     assert.equal((await reset(token)).status, 200, 'The same reset link works after correction');

@@ -10,7 +10,7 @@ const {
 const baseEnv = {
   NODE_ENV: 'development',
   DB_HOST: 'localhost',
-  DB_PORT: '3306',
+  DB_PORT: '5432',
   DB_USER: 'garden_user',
   DB_PASSWORD: 'garden_password',
   DB_NAME: 'garden_plotter',
@@ -36,28 +36,25 @@ test('parses positive integer database environment values with safe fallbacks', 
   assert.equal(parsePositiveIntegerEnv(undefined, 10), 10);
 });
 
-test('builds bounded default MySQL pool settings', () => {
+test('builds bounded default PostgreSQL pool settings', () => {
   const poolConfig = buildDatabasePoolConfig({ env: baseEnv });
 
   assert.equal(poolConfig.host, 'localhost');
-  assert.equal(poolConfig.port, 3306);
-  assert.equal(poolConfig.charset, 'utf8mb4');
-  assert.equal(poolConfig.connectionLimit, DEFAULT_DATABASE_POOL_SETTINGS.connectionLimit);
-  assert.equal(poolConfig.maxIdle, DEFAULT_DATABASE_POOL_SETTINGS.connectionLimit);
+  assert.equal(poolConfig.port, 5432);
+  assert.equal(poolConfig.max, DEFAULT_DATABASE_POOL_SETTINGS.connectionLimit);
   assert.equal(poolConfig.queueLimit, DEFAULT_DATABASE_POOL_SETTINGS.queueLimit);
-  assert.equal(poolConfig.connectTimeout, DEFAULT_DATABASE_POOL_SETTINGS.connectTimeout);
-  assert.equal(poolConfig.idleTimeout, DEFAULT_DATABASE_POOL_SETTINGS.idleTimeout);
-  assert.equal(poolConfig.waitForConnections, true);
-  assert.equal(poolConfig.enableKeepAlive, true);
-  assert.equal(poolConfig.keepAliveInitialDelay, 0);
-  assert.equal(poolConfig.ssl, undefined);
+  assert.equal(poolConfig.connectionTimeoutMillis, DEFAULT_DATABASE_POOL_SETTINGS.connectTimeout);
+  assert.equal(poolConfig.idleTimeoutMillis, DEFAULT_DATABASE_POOL_SETTINGS.idleTimeout);
+  assert.equal(poolConfig.keepAlive, true);
+  assert.equal(poolConfig.keepAliveInitialDelayMillis, 0);
+  assert.equal(poolConfig.ssl, false);
 });
 
 test('uses explicit finite pool settings from the environment', () => {
   const poolConfig = buildDatabasePoolConfig({
     env: {
       ...baseEnv,
-      DB_PORT: '3307',
+      DB_PORT: '5433',
       DB_CONNECTION_LIMIT: '7',
       DB_QUEUE_LIMIT: '21',
       DB_CONNECT_TIMEOUT_MS: '15000',
@@ -65,12 +62,11 @@ test('uses explicit finite pool settings from the environment', () => {
     }
   });
 
-  assert.equal(poolConfig.port, 3307);
-  assert.equal(poolConfig.connectionLimit, 7);
-  assert.equal(poolConfig.maxIdle, 7);
+  assert.equal(poolConfig.port, 5433);
+  assert.equal(poolConfig.max, 7);
   assert.equal(poolConfig.queueLimit, 21);
-  assert.equal(poolConfig.connectTimeout, 15000);
-  assert.equal(poolConfig.idleTimeout, 45000);
+  assert.equal(poolConfig.connectionTimeoutMillis, 15000);
+  assert.equal(poolConfig.idleTimeoutMillis, 45000);
 });
 
 test('does not allow invalid values to create an unbounded queue or invalid limits', () => {
@@ -84,10 +80,10 @@ test('does not allow invalid values to create an unbounded queue or invalid limi
     }
   });
 
-  assert.equal(poolConfig.connectionLimit, DEFAULT_DATABASE_POOL_SETTINGS.connectionLimit);
+  assert.equal(poolConfig.max, DEFAULT_DATABASE_POOL_SETTINGS.connectionLimit);
   assert.equal(poolConfig.queueLimit, DEFAULT_DATABASE_POOL_SETTINGS.queueLimit);
-  assert.equal(poolConfig.connectTimeout, DEFAULT_DATABASE_POOL_SETTINGS.connectTimeout);
-  assert.equal(poolConfig.idleTimeout, DEFAULT_DATABASE_POOL_SETTINGS.idleTimeout);
+  assert.equal(poolConfig.connectionTimeoutMillis, DEFAULT_DATABASE_POOL_SETTINGS.connectTimeout);
+  assert.equal(poolConfig.idleTimeoutMillis, DEFAULT_DATABASE_POOL_SETTINGS.idleTimeout);
 });
 
 test('production database TLS remains fail-closed', () => {
@@ -110,7 +106,7 @@ test('production database TLS remains fail-closed', () => {
         NODE_ENV: 'production',
         DB_SSL: 'true',
         DB_SSL_REJECT_UNAUTHORIZED: 'false',
-        DB_SSL_CA_PATH: '/etc/secrets/aiven-ca.pem'
+        DB_SSL_CA_PATH: '/etc/secrets/db-ca.pem'
       }
     }),
     /Production database connections require verified TLS/
@@ -124,10 +120,10 @@ test('production database TLS loads the configured CA certificate', () => {
       NODE_ENV: 'production',
       DB_SSL: 'true',
       DB_SSL_REJECT_UNAUTHORIZED: 'true',
-      DB_SSL_CA_PATH: '/etc/secrets/aiven-ca.pem'
+      DB_SSL_CA_PATH: '/etc/secrets/db-ca.pem'
     },
     readFileSync: (filePath, encoding) => {
-      assert.equal(filePath, '/etc/secrets/aiven-ca.pem');
+      assert.equal(filePath, '/etc/secrets/db-ca.pem');
       assert.equal(encoding, 'utf8');
       return 'test-ca-certificate';
     }
@@ -137,4 +133,9 @@ test('production database TLS loads the configured CA certificate', () => {
     rejectUnauthorized: true,
     ca: 'test-ca-certificate'
   });
+});
+
+test('production supports publicly trusted certificates with verification enabled', () => {
+  const { ssl } = buildDatabasePoolConfig({ env: { ...baseEnv, NODE_ENV: 'production', DB_SSL: 'true' } });
+  assert.deepEqual(ssl, { rejectUnauthorized: true });
 });

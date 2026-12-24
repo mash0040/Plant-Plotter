@@ -1,3 +1,4 @@
+const { isRecordId } = require('./recordIdValidation');
 const allowedTaskTypes = ['water', 'fertilize', 'harvest', 'plant', 'prune', 'weed', 'inspect', 'treat', 'other', 'maintenance'];
 
 // Field keys remain stable for clients; all message text is user-facing.
@@ -11,7 +12,7 @@ const getTaskFieldErrors = ({ title, due_date, garden_id, task_type }, { require
   if (typeof due_date !== 'string' || !due_date.trim()) {
     errors.due_date = 'Select a due date.';
   }
-  if (requireGarden && (!garden_id || (typeof garden_id === 'string' && !garden_id.trim()))) {
+  if (requireGarden && !isRecordId(garden_id)) {
     errors.garden_id = 'Select a garden.';
   }
   // Omitted types retain the API's maintenance default for older clients.

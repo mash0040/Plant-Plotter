@@ -15,64 +15,62 @@ let transactions;
 let sentEmails;
 let lookupError;
 let passwordHash;
-const execute = async (sql, params) => {
+const query = async (sql, params) => {
   // Keep the demo-identity lookup assertions independent of session verification.
-  if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') {
-    return [users.filter(user => user.id === params[0]).map(user => ({ session_version: user.session_version }))];
+  if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') {
+    return { rows: users.filter(user => user.id === params[0]).map(user => ({ session_version: user.session_version })) };
   }
   queries.push({ sql, params });
   assert.doesNotMatch(sql, /\brole\b/, 'Account queries must not depend on the legacy role column');
   if (lookupError) throw lookupError;
   if (sql.startsWith('SELECT')) {
-    if (sql.includes('reset_password_token_hash = ?')) {
+    if (sql.includes('reset_password_token_hash = $1')) {
       assert.match(sql, /SELECT id, email, reset_password_expires/);
-      return [users.filter(user => user.reset_password_token_hash === params[0])];
+      return { rows: users.filter(user => user.reset_password_token_hash === params[0]) };
     }
-    if (sql.includes('WHERE email = ?')) {
+    if (sql.includes('WHERE lower(btrim(email)) = $1')) {
       const found = users.filter(user => user.email.toLowerCase() === params[0].toLowerCase()
         && (!sql.includes('id != ?') || user.id !== params[1]));
-      return [found.map(user => ({ ...user }))];
+      return { rows: found.map(user => ({ ...user })) };
     }
-    assert.match(sql, /FROM users WHERE id = \?/);
+    assert.match(sql, /FROM users WHERE id = \$\d+/);
     const found = users.filter(user => user.id === params[0]);
-    if (sql === 'SELECT id, email FROM users WHERE id = ?') {
-      return [found.map(({ id, email }) => ({ id, email }))];
+    if (sql === 'SELECT id, email FROM users WHERE id = $1') {
+      return { rows: found.map(({ id, email }) => ({ id, email })) };
     }
-    if (sql === 'SELECT password_hash FROM users WHERE id = ?') {
+    if (sql === 'SELECT password_hash FROM users WHERE id = $1') {
       assert.deepEqual(transactions, [], 'Password lookup must precede the transaction');
-      return [found.map(({ password_hash }) => ({ password_hash }))];
+      return { rows: found.map(({ password_hash }) => ({ password_hash })) };
     }
-    return [found.map(({ id, username, email, preferences }) => ({ id, username, email, preferences }))];
+    return { rows: found.map(({ id, username, email, preferences }) => ({ id, username, email, preferences })) };
   }
   if (sql.startsWith('UPDATE users SET username')) {
-    assert.equal(sql, 'UPDATE users SET username = ?, updated_at = NOW() WHERE id = ?');
+    assert.equal(sql, 'UPDATE users SET username = $1, updated_at = NOW() WHERE id = $2');
     const user = users.find(user => user.id === params[1]);
     user.username = params[0];
-    return [{ affectedRows: 1 }];
+    return { rowCount: 1 };
   }
-  if (/^UPDATE users\s+SET reset_password_token_hash = \?/.test(sql)) {
+  if (/^UPDATE users\s+SET reset_password_token_hash = \$\d+/.test(sql)) {
     const user = users.find(user => user.id === params[2]);
     user.reset_password_token_hash = params[0];
     user.reset_password_expires = params[1];
-    return [{ affectedRows: 1 }];
+    return { rowCount: 1 };
   }
   if (sql.startsWith('DELETE FROM users')) {
     users = users.filter(user => user.id !== params[0]);
     gardens = gardens.filter(garden => garden.user_id !== params[0]);
-    return [{ affectedRows: 1 }];
+    return { rowCount: 1 };
   }
   throw new Error(`Unexpected database mutation: ${sql}`);
 };
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute,
-  getConnection: async () => {
+  query,
+  connect: async () => {
     transactions.push('connection');
     return {
-      execute,
-      beginTransaction: async () => { transactions.push('begin'); },
-      commit: async () => { transactions.push('commit'); },
-      rollback: async () => { transactions.push('rollback'); },
+      query: (sql, params) => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)
+        ? transactions.push(sql.toLowerCase()) : query(sql, params),
       release: () => { transactions.push('release'); }
     };
   }

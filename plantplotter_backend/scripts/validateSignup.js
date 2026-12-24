@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
-const mysql = require('mysql2/promise');
+const { createDatabasePool } = require('../config/databasePool');
+const { buildDatabasePoolConfig } = require('../config/databasePoolConfig');
 
 module.exports = async function validateSignup(db, env) {
   // Called only by the owner of the disposable container; no .env is loaded.
   process.env.JWT_SECRET = env.JWT_SECRET;
   const { createSignupService } = require('../utils/signupService');
-  const pool = mysql.createPool({ host: env.DB_HOST, port: Number(env.DB_PORT), user: env.DB_USER,
-    password: env.DB_PASSWORD, database: env.DB_NAME, connectionLimit: 12 });
+  const pool = createDatabasePool({ ...buildDatabasePoolConfig({ env }), max: 12 });
   let timestamp = Date.now();
   let sequence = 0;
   const emails = [];
@@ -21,13 +21,13 @@ module.exports = async function validateSignup(db, env) {
     const results = await Promise.all(Array.from({ length: 8 }, () => service.verify({ ...input(p), code })));
     assert.equal(results.filter(r => r.status === 201).length, 1);
     assert.equal(results.filter(r => r.body.code === 'CODE_CONSUMED').length, 7);
-    const [[users]] = await db.query("SELECT COUNT(*) AS count FROM garden_plotter.users WHERE email = 'concurrent-verify@example.com'");
+    const { rows: [users] } = await db.query("SELECT COUNT(*)::int AS count FROM users WHERE email = 'concurrent-verify@example.com'");
     assert.equal(users.count, 1);
 
     const guesses = await start('concurrent-guesses@example.com'); const correct = latest();
     const failures = await Promise.all(Array.from({ length: 10 }, () => service.verify({ ...input(guesses), code: '999999' })));
     assert.ok(failures.every(r => r.status === 400));
-    const [[attempt]] = await db.query('SELECT failed_guesses FROM garden_plotter.pending_signups WHERE id = ?', [guesses.body.pending.attemptId]);
+    const { rows: [attempt] } = await db.query('SELECT failed_guesses FROM pending_signups WHERE id = $1', [guesses.body.pending.attemptId]);
     assert.equal(attempt.failed_guesses, 5);
     assert.equal((await service.verify({ ...input(guesses), code: correct })).body.code, 'CODE_EXHAUSTED');
 
@@ -61,14 +61,13 @@ module.exports = async function validateSignup(db, env) {
 
     // Roll back both the account insert and token consumption on a DB failure.
     const rollback = await start('rollback-signup@example.com'); const rollbackCode = latest();
-    await db.query(`CREATE TRIGGER garden_plotter.fail_signup_consume BEFORE UPDATE ON garden_plotter.pending_signups
-      FOR EACH ROW BEGIN IF NEW.consumed_at IS NOT NULL AND OLD.email = 'rollback-signup@example.com'
-      THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Validation rollback'; END IF; END`);
+    await db.query(`ALTER TABLE pending_signups ADD CONSTRAINT fail_signup_consume
+      CHECK (email <> 'rollback-signup@example.com' OR consumed_at IS NULL)`);
     try { await assert.rejects(service.verify({ ...input(rollback), code: rollbackCode })); }
-    finally { await db.query('DROP TRIGGER garden_plotter.fail_signup_consume'); }
-    const [[rolledBack]] = await db.query("SELECT COUNT(*) AS count FROM garden_plotter.users WHERE email = 'rollback-signup@example.com'");
+    finally { await db.query('ALTER TABLE pending_signups DROP CONSTRAINT fail_signup_consume'); }
+    const { rows: [rolledBack] } = await db.query("SELECT COUNT(*)::int AS count FROM users WHERE email = 'rollback-signup@example.com'");
     assert.equal(rolledBack.count, 0);
     assert.equal((await service.verify({ ...input(rollback), code: rollbackCode })).status, 201);
-    console.log('PASS: MySQL signup concurrency, shared limits, resend/verify races, duplicate emails and rollback');
+    console.log('PASS: PostgreSQL signup concurrency, shared limits, resend/verify races, duplicate emails and rollback');
   } finally { await pool.end(); }
 };

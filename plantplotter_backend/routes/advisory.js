@@ -2,17 +2,18 @@ const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
 const verifyToken = require('../middleware/verifyToken');
+const { validateRecordIds } = require('../utils/recordIdValidation');
 const { sendDatabaseAwareErrorResponse } = require('../utils/databaseAvailability');
 const { sendErrorResponse } = require('../utils/apiErrorResponse');
 
 // GET /api/advice/garden/:gardenId - Get advice for a specific garden
-router.get('/advice/garden/:gardenId', verifyToken, async (req, res) => {
+router.get('/advice/garden/:gardenId', verifyToken, validateRecordIds, async (req, res) => {
   const { gardenId } = req.params;
 
   try {
     // Verify garden belongs to user
-    const [garden] = await db.execute(
-      'SELECT id FROM gardens WHERE id = ? AND user_id = ?',
+    const { rows: garden } = await db.query(
+      'SELECT id FROM gardens WHERE id = $1 AND user_id = $2',
       [gardenId, req.user.id]
     );
 
@@ -23,16 +24,16 @@ router.get('/advice/garden/:gardenId', verifyToken, async (req, res) => {
     }
 
     // Get all plants in the garden with their details from plant_library
-    const [gardenPlants] = await db.execute(`
-      SELECT 
+    const { rows: gardenPlants } = await db.query(`
+      SELECT
         pi.plant_name,
         pi.plant_category,
         pl.companion_plants,
         pl.avoid_plants,
         pl.name as library_name
       FROM planted_items pi
-      LEFT JOIN plant_library pl ON pi.plant_name = pl.name
-      WHERE pi.garden_id = ?
+      LEFT JOIN plant_library pl ON lower(pi.plant_name) = lower(pl.name)
+      WHERE pi.garden_id = $1
     `, [gardenId]);
 
     if (gardenPlants.length === 0) {
@@ -51,20 +52,16 @@ router.get('/advice/garden/:gardenId', verifyToken, async (req, res) => {
     // Process each plant in the garden
     for (const plant of gardenPlants) {
       const plantName = plant.plant_name || plant.library_name;
-      
+
       if (!plantName) continue;
 
-      // Parse companion plants (assuming they're stored as comma-separated strings)
-      const companions = plant.companion_plants 
-        ? plant.companion_plants.split(',').map(c => c.trim())
-        : [];
-      
-      const avoidPlants = plant.avoid_plants 
-        ? plant.avoid_plants.split(',').map(a => a.trim())
-        : [];
+      // Parse companion plants (JSON arrays)
+      const companions = plant.companion_plants ?? [];
+
+      const avoidPlants = plant.avoid_plants ?? [];
 
       // Get list of all plant names in this garden for comparison
-      const gardenPlantNames = gardenPlants.map(p => 
+      const gardenPlantNames = gardenPlants.map(p =>
         (p.plant_name || p.library_name).toLowerCase()
       );
 
@@ -109,7 +106,7 @@ router.get('/advice/garden/:gardenId', verifyToken, async (req, res) => {
     });
 
   } catch (err) {
-    console.error('Error generating advisory:', err);
+    console.error('Error generating advisory:', err.code);
     sendDatabaseAwareErrorResponse(res, err, {
       error: 'Failed to generate planting advice'
     });
@@ -119,15 +116,15 @@ router.get('/advice/garden/:gardenId', verifyToken, async (req, res) => {
 // GET /api/advice/plant/:plantId - Get companion info for a specific plant
 router.get('/advice/plant/:plantId', verifyToken, async (req, res) => {
   try {
-    const [plant] = await db.execute(`
-      SELECT 
+    const { rows: plant } = await db.query(`
+      SELECT
         name,
         companion_plants,
         avoid_plants,
         category,
         description
-      FROM plant_library 
-      WHERE id = ?
+      FROM plant_library
+      WHERE id = $1
     `, [req.params.plantId]);
 
     if (plant.length === 0) {
@@ -137,14 +134,10 @@ router.get('/advice/plant/:plantId', verifyToken, async (req, res) => {
     }
 
     const plantData = plant[0];
-    
-    const companions = plantData.companion_plants 
-      ? plantData.companion_plants.split(',').map(c => c.trim())
-      : [];
-    
-    const avoidPlants = plantData.avoid_plants 
-      ? plantData.avoid_plants.split(',').map(a => a.trim())
-      : [];
+
+    const companions = plantData.companion_plants ?? [];
+
+    const avoidPlants = plantData.avoid_plants ?? [];
 
     res.json({
       plant: plantData.name,
@@ -155,7 +148,7 @@ router.get('/advice/plant/:plantId', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Error fetching plant companions:', error);
+    console.error('Error fetching plant companions:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to fetch companion data' });
   }
 });
@@ -166,14 +159,14 @@ router.get('/advice/suggestions/:plantName', verifyToken, async (req, res) => {
 
   try {
     // Get the plant's companion data
-    const [plant] = await db.execute(`
-      SELECT 
+    const { rows: plant } = await db.query(`
+      SELECT
         name,
         companion_plants,
         avoid_plants,
         category
-      FROM plant_library 
-      WHERE name LIKE ? OR name = ?
+      FROM plant_library
+      WHERE name ILIKE $1 OR lower(name) = lower($2)
     `, [`%${plantName}%`, plantName]);
 
     if (plant.length === 0) {
@@ -184,18 +177,16 @@ router.get('/advice/suggestions/:plantName', verifyToken, async (req, res) => {
     }
 
     const plantData = plant[0];
-    const companions = plantData.companion_plants 
-      ? plantData.companion_plants.split(',').map(c => c.trim())
-      : [];
+    const companions = plantData.companion_plants ?? [];
 
     // Get details for each companion plant
     const suggestions = [];
-    
+
     for (const companion of companions) {
-      const [companionData] = await db.execute(`
+      const { rows: companionData } = await db.query(`
         SELECT name, category, description, emoji
-        FROM plant_library 
-        WHERE name LIKE ?
+        FROM plant_library
+        WHERE name ILIKE $1
         LIMIT 1
       `, [`%${companion}%`]);
 
@@ -226,7 +217,7 @@ router.get('/advice/suggestions/:plantName', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Error fetching companion suggestions:', error);
+    console.error('Error fetching companion suggestions:', error.code);
     sendDatabaseAwareErrorResponse(res, error, { error: 'Failed to fetch suggestions' });
   }
 });

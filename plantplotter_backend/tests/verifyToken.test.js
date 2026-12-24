@@ -10,12 +10,12 @@ let lookupError;
 let lookups;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute: async (sql, params) => {
+  query: async (sql, params) => {
     lookups += 1;
-    assert.equal(sql, 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE');
+    assert.equal(sql, 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE');
     assert.deepEqual(params, [12]);
     if (lookupError) throw lookupError;
-    return [storedUsers];
+    return { rows: storedUsers };
   }
 } };
 beforeEach(() => { storedUsers = [{ session_version: 0 }]; lookupError = null; lookups = 0; });
@@ -159,7 +159,7 @@ for (const rows of [[], [{ session_version: null }], [{ session_version: '0' }],
   });
 }
 
-for (const [code, status] of [['ECONNREFUSED', 503], ['ER_BAD_FIELD_ERROR', 500]]) {
+for (const [code, status] of [['ECONNREFUSED', 503], ['42703', 500]]) {
   test(`database failure ${code} denies access without clearing the cookie`, async () => {
     lookupError = Object.assign(new Error('Private database details'), { code });
     const { response, request, nextCalled } = await checkToken(sign());
@@ -183,6 +183,8 @@ for (const [name, makeToken, code] of [
   ['expired', () => sign({}, { expiresIn: -1 }), 'TOKEN_EXPIRED'],
   ['not yet valid', () => sign({}, { notBefore: '1h' }), 'INVALID_TOKEN'],
   ['missing user ID', () => sign({ id: null }), 'MISSING_USER_ID'],
+  ['partially numeric user ID', () => sign({ id: '12abc' }), 'INVALID_USER_ID_FORMAT'],
+  ['out-of-range user ID', () => sign({ id: 2147483648 }), 'INVALID_USER_ID_FORMAT'],
   ['invalid user ID', () => sign({ id: 'invalid' }), 'INVALID_USER_ID_FORMAT']
 ]) {
   test(`${name} cookie is cleared before database access`, async () => {

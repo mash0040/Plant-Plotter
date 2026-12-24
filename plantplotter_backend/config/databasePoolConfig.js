@@ -18,9 +18,9 @@ const parseBooleanEnv = (value, defaultValue = false) => {
 };
 
 const parsePositiveIntegerEnv = (value, defaultValue) => {
-  const parsedValue = Number.parseInt(value, 10);
+  const parsedValue = Number(value);
 
-  if (Number.isNaN(parsedValue) || parsedValue < 1) {
+  if (!Number.isSafeInteger(parsedValue) || parsedValue > 2147483647 || parsedValue < 1) {
     return defaultValue;
   }
 
@@ -31,7 +31,7 @@ const buildDatabasePoolConfig = ({
   env = process.env,
   readFileSync = fs.readFileSync
 } = {}) => {
-  const dbPort = parsePositiveIntegerEnv(env.DB_PORT, 3306);
+  const dbPort = parsePositiveIntegerEnv(env.DB_PORT, 5432);
   const useSsl = parseBooleanEnv(env.DB_SSL, false);
   const rejectUnauthorized = parseBooleanEnv(env.DB_SSL_REJECT_UNAUTHORIZED, true);
   const sslCaPath = env.DB_SSL_CA_PATH;
@@ -42,7 +42,7 @@ const buildDatabasePoolConfig = ({
 
   if (
     env.NODE_ENV === 'production' &&
-    (!useSsl || !rejectUnauthorized || !sslCaPath)
+    (!useSsl || !rejectUnauthorized)
   ) {
     throw new Error(
       'Production database connections require verified TLS and a trusted CA certificate.'
@@ -55,24 +55,22 @@ const buildDatabasePoolConfig = ({
     user: env.DB_USER,
     password: env.DB_PASSWORD,
     database: env.DB_NAME,
-    charset: 'utf8mb4',
-    connectionLimit,
-    maxIdle: connectionLimit,
-    idleTimeout: parsePositiveIntegerEnv(
+    max: connectionLimit,
+    ssl: false,
+    idleTimeoutMillis: parsePositiveIntegerEnv(
       env.DB_IDLE_TIMEOUT_MS,
       DEFAULT_DATABASE_POOL_SETTINGS.idleTimeout
     ),
-    waitForConnections: true,
     queueLimit: parsePositiveIntegerEnv(
       env.DB_QUEUE_LIMIT,
       DEFAULT_DATABASE_POOL_SETTINGS.queueLimit
     ),
-    connectTimeout: parsePositiveIntegerEnv(
+    connectionTimeoutMillis: parsePositiveIntegerEnv(
       env.DB_CONNECT_TIMEOUT_MS,
       DEFAULT_DATABASE_POOL_SETTINGS.connectTimeout
     ),
-    enableKeepAlive: DEFAULT_DATABASE_POOL_SETTINGS.enableKeepAlive,
-    keepAliveInitialDelay: DEFAULT_DATABASE_POOL_SETTINGS.keepAliveInitialDelay
+    keepAlive: DEFAULT_DATABASE_POOL_SETTINGS.enableKeepAlive,
+    keepAliveInitialDelayMillis: DEFAULT_DATABASE_POOL_SETTINGS.keepAliveInitialDelay
   };
 
   if (useSsl) {

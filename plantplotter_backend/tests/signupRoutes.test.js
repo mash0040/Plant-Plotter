@@ -10,7 +10,7 @@ let messages;
 let failSend;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute: (...args) => db.execute(...args), getConnection: () => db.getConnection()
+  query: (...args) => db.query(...args), connect: () => db.connect()
 } };
 const emailPath = require.resolve('../utils/emailService');
 require.cache[emailPath] = { id: emailPath, filename: emailPath, loaded: true, exports: {

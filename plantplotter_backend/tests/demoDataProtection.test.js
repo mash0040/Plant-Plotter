@@ -21,69 +21,69 @@ const fixtures = [
 ];
 
 // Real routers/authentication, with a stateful DB double that rejects unknown SQL.
-const execute = async (raw, params) => {
+const query = async (raw, params) => {
   const sql = raw.replace(/\s+/g, ' ').trim();
-  if (sql === 'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE') {
-    return [users.filter(user => user.id === params[0]).map(() => ({ session_version: 0 }))];
+  if (sql === 'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE') {
+    return { rows: users.filter(user => user.id === params[0]).map(() => ({ session_version: 0 })) };
   }
   queries.push({ sql, params });
-  if (sql.includes('JOIN users owner') || sql === 'SELECT id, email FROM users WHERE id = ?') {
+  if (sql.includes('JOIN users owner') || sql === 'SELECT id, email FROM users WHERE id = $1') {
     if (lookupError) throw lookupError;
     if (sql.includes('JOIN users owner')) {
       const table = sql.match(/FROM (\w+) record/)[1];
-      assert.match(sql, /WHERE record.id = \? AND record.user_id = \?/);
-      return [records[table].filter(row => row.id === Number(params[0]) && row.user_id === params[1])
-        .map(row => ({ demo_showcase_key: row.demo_showcase_key, email: users.find(user => user.id === row.user_id).email }))];
+      assert.match(sql, /WHERE record.id = \$\d+ AND record.user_id = \$\d+/);
+      return { rows: records[table].filter(row => row.id === Number(params[0]) && row.user_id === params[1])
+        .map(row => ({ demo_showcase_key: row.demo_showcase_key, email: users.find(user => user.id === row.user_id).email })) };
     }
-    return [users.filter(user => user.id === params[0])];
+    return { rows: users.filter(user => user.id === params[0]) };
   }
-  if (sql.startsWith('SELECT') && sql.includes('FROM planted_items')) return [[]];
+  if (sql.startsWith('SELECT') && sql.includes('FROM planted_items')) return { rows: [] };
   if (sql.startsWith('SELECT')) {
     const table = sql.match(/FROM (gardens|garden_tasks|garden_activities)\b/)?.[1];
     assert.ok(table, sql);
-    const byId = /WHERE (?:g\.)?id = \?/.test(sql);
+    const byId = /WHERE (?:g\.)?id = \$\d+/.test(sql);
     const ownerId = byId ? params[1] : params[0];
-    assert.match(sql, /(?:g\.|t\.|a\.)?user_id = \?/);
-    return [records[table].filter(row => row.user_id === ownerId && (!byId || row.id === Number(params[0])))
-      .map(row => ({ ...row }))];
+    assert.match(sql, /(?:g\.|t\.|a\.)?user_id = \$\d+/);
+    return { rows: records[table].filter(row => row.user_id === ownerId && (!byId || row.id === Number(params[0])))
+      .map(row => ({ ...row })) };
   }
-  if (sql.startsWith('DELETE FROM planted_items')) return [{ affectedRows: 2 }];
+  if (sql.startsWith('DELETE FROM planted_items')) return { rowCount: 2 };
   if (sql.startsWith('DELETE')) {
     const table = sql.match(/^DELETE FROM (\w+)/)[1];
-    assert.match(sql, /WHERE id = \? AND user_id = \?/);
+    assert.match(sql, /WHERE id = \$\d+ AND user_id = \$\d+/);
     const count = records[table].length;
     records[table] = records[table].filter(row => !(row.id === Number(params[0]) && row.user_id === params[1]));
-    return [{ affectedRows: count - records[table].length }];
+    return { rowCount: count - records[table].length };
   }
   if (sql.startsWith('UPDATE')) {
     const table = sql.match(/^UPDATE (\w+)/)[1];
     const row = records[table].find(row => row.id === Number(params.at(-2)) && row.user_id === params.at(-1));
     assert.ok(row, sql);
     const assignments = sql.split(' SET ')[1].split(' WHERE ')[0];
-    const columns = [...assignments.matchAll(/(\w+) = \?/g)].map(match => match[1]);
+    const columns = [...assignments.matchAll(/(\w+) = \$\d+/g)].map(match => match[1]);
     assert.equal(params.length, columns.length + 2);
     columns.forEach((column, index) => { row[column] = params[index]; });
     if (assignments.includes('completed_at')) row.completed_at = row.status === 'completed' ? '2026-09-15T12:00:00.000Z' : null;
-    return [{ affectedRows: 1 }];
+    return { rowCount: 1 };
   }
   if (sql.startsWith('INSERT')) {
-    const [, table, columns, values] = sql.match(/^INSERT INTO (\w+) \((.*?)\) VALUES \((.*)\)$/);
+    const [, table, columns, values] = sql.match(/^INSERT INTO (\w+) \((.*?)\) VALUES \((.*)\) RETURNING id$/);
     const row = { id: 900, demo_showcase_key: null };
     let index = 0;
     columns.split(',').forEach((column, position) => {
       const value = values.split(',')[position].trim();
-      row[column.trim()] = value === '?' ? params[index++] : value === "'pending'" ? 'pending' : '2026-09-15';
+      row[column.trim()] = /^\$\d+$/.test(value) ? params[index++] : value === "'pending'" ? 'pending' : '2026-09-15';
     });
     assert.equal(index, params.length);
     records[table].push(row);
-    return [{ insertId: row.id }];
+    return { rows: [{ id: row.id }], rowCount: 1 };
   }
   throw new Error(`Unexpected query: ${sql}`);
 };
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  execute,
-  getConnection: async () => ({ execute, beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {} })
+  query,
+  connect: async () => ({ query: (sql, params) => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql) ? undefined : query(sql, params), release: () => {} })
 } };
 const { requireCsrfProtection } = require('../middleware/csrfProtection');
 const { getAuthCookieName } = require('../utils/authCookie');

@@ -14,32 +14,32 @@ const signupDatabase = require('./helpers/signupDatabase');
 let queries;
 const dbPath = require.resolve('../config/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-  getConnection: async () => {
-    const connection = await signupDb.getConnection();
-    const execute = connection.execute;
-    connection.execute = async (sql, params) => { queries.push({ sql, params }); return execute(sql, params); };
+  connect: async () => {
+    const connection = await signupDb.connect();
+    const query = connection.query.bind(connection);
+    connection.query = async (sql, params) => { queries.push({ sql, params }); return query(sql, params); };
     const commit = connection.commit;
     connection.commit = async () => { await commit(); users = signupDb.state.users; };
     return connection;
   },
-  execute: async (sql, params) => {
-    if (sql.includes('pending_signups') || sql.includes('signup_limits')) return signupDb.execute(sql, params);
+  query: async (sql, params) => {
+    if (sql.includes('pending_signups') || sql.includes('signup_limits')) return signupDb.query(sql, params);
     queries.push({ sql, params });
-    if (sql.startsWith('SELECT') && sql.includes('WHERE email = ?')) {
-      return [users.filter(user => user.email === params[0])];
+    if (sql.startsWith('SELECT') && sql.includes('WHERE lower(btrim(email)) = $1')) {
+      return { rows: users.filter(user => user.email === params[0]) };
     }
-    if (sql.startsWith('SELECT') && sql.includes('WHERE id = ?')) {
-      return [users.filter(user => user.id === params[0]).map(user => ({ ...user }))];
+    if (sql.startsWith('SELECT') && sql.includes('WHERE id = $1')) {
+      return { rows: users.filter(user => user.id === params[0]).map(user => ({ ...user })) };
     }
     if (sql.startsWith('INSERT INTO users')) {
       const [username, email] = params;
       const id = users.length + 1;
       users.push({ id, username, email, session_version: 0, is_active: true });
-      return [{ insertId: id }];
+      return { rows: [{ id: id }], rowCount: 1 };
     }
     if (sql.startsWith('UPDATE users SET username')) {
       users.find(user => user.id === params[1]).username = params[0];
-      return [{ affectedRows: 1 }];
+      return { rowCount: 1 };
     }
     assert.fail(`Unexpected query: ${sql}`);
   }
@@ -160,8 +160,8 @@ for (const flow of ['registration', 'profile']) {
       else {
         // Only the real session and demo-account checks may read the database.
         assert.deepEqual(queries.map(({ sql }) => sql), [
-          'SELECT session_version FROM users WHERE id = ? AND is_active = TRUE',
-          'SELECT id, email FROM users WHERE id = ?'
+          'SELECT session_version FROM users WHERE id = $1 AND is_active = TRUE',
+          'SELECT id, email FROM users WHERE id = $1'
         ]);
       }
     });

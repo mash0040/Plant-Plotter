@@ -12,11 +12,13 @@ const TEMPORARY_DATABASE_ERROR_CODES = new Set([
   'ETIMEDOUT',
   'EHOSTUNREACH',
   'ENETUNREACH',
-  'PROTOCOL_CONNECTION_LOST'
+  'DB_QUEUE_FULL', '53300', '57P01', '57P02', '57P03'
 ]);
 
 const TEMPORARY_DATABASE_ERROR_MESSAGES = new Set([
-  'Queue limit reached.'
+  'timeout exceeded when trying to connect',
+  'Connection terminated due to connection timeout',
+  'Connection terminated unexpectedly'
 ]);
 
 const getErrorChain = (error) => {
@@ -37,7 +39,8 @@ const isTemporaryDatabaseUnavailableError = (error) => {
   const errorChain = getErrorChain(error);
   const hasSqlApplicationError = errorChain.some((currentError) => (
     typeof currentError.code === 'string' &&
-    currentError.code.startsWith('ER_')
+    /^[0-9A-Z]{5}$/.test(currentError.code) &&
+    !currentError.code.startsWith('08') && !TEMPORARY_DATABASE_ERROR_CODES.has(currentError.code)
   ));
 
   if (hasSqlApplicationError) {
@@ -46,7 +49,7 @@ const isTemporaryDatabaseUnavailableError = (error) => {
 
   return errorChain.some((currentError) => (
     typeof currentError.code === 'string' &&
-    TEMPORARY_DATABASE_ERROR_CODES.has(currentError.code)
+    (TEMPORARY_DATABASE_ERROR_CODES.has(currentError.code) || /^08[0-9A-Z]{3}$/.test(currentError.code))
   )) || errorChain.some((currentError) => (
     typeof currentError.message === 'string' &&
     TEMPORARY_DATABASE_ERROR_MESSAGES.has(currentError.message)

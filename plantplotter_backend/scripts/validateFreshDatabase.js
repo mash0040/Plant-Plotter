@@ -9,7 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
-const mysql = require('mysql2/promise');
+const { createDatabasePool } = require('../config/databasePool');
+const { buildDatabasePoolConfig } = require('../config/databasePoolConfig');
 
 const run = promisify(execFile);
 const databaseDir = path.resolve(__dirname, '../../plantplotter_db');
@@ -61,39 +62,44 @@ async function freePort() {
   return port;
 }
 
-async function importSql(sql) {
-  // Use the MySQL client so DELIMITER-based migration files are also tested as shipped.
-  const child = spawn('docker', ['exec', '-i', '-e', `MYSQL_PWD=${password}`, container,
-    'mysql', '--default-character-set=utf8mb4', '-uroot'], { windowsHide: true });
-  let errors = '';
-  child.stdout.resume();
-  child.stderr.on('data', chunk => { errors += chunk; });
-  child.stdin.on('error', () => {}); // Exit code below reports a failed import.
-  child.stdin.end(sql);
-  const [code] = await once(child, 'close');
-  assert.equal(code, 0, `MySQL import failed: ${errors}`);
-}
-
-async function snapshot() {
-  const [columns] = await db.query(`SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE,
-    IS_NULLABLE, COLUMN_DEFAULT, CHARACTER_SET_NAME FROM information_schema.columns
-    WHERE TABLE_SCHEMA = 'garden_plotter'
-    AND COLUMN_NAME NOT IN ('password_reset_token', 'password_reset_expires')
-    ORDER BY TABLE_NAME, COLUMN_NAME`);
-  const [indexes] = await db.query(`SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME
-    FROM information_schema.statistics WHERE TABLE_SCHEMA = 'garden_plotter'
-    ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX`);
-  const [checks] = await db.query(`SELECT CONSTRAINT_NAME, CHECK_CLAUSE
-    FROM information_schema.check_constraints WHERE CONSTRAINT_SCHEMA = 'garden_plotter'
-    ORDER BY CONSTRAINT_NAME`);
-  return { columns, indexes, checks };
-}
-
 async function stopBackend() {
   if (!backend) return;
   if (backend.exitCode === null) backend.kill();
   await backendClosed;
   backend = null;
+}
+
+async function validateNumericIds(request, cookie) {
+  const task = { title: 'Water', due_date: '2099-01-01', task_type: 'water' };
+  const activity = { activity_type: 'watered', activity_date: '2026-03-08' };
+  const cases = [
+    ['GET', '/gardens/1abc'],
+    ['GET', '/gardens/2147483648/plants'],
+    ['PUT', '/gardens/1.5/planner', { garden: { name: 'Test', width: 4, height: 4 }, plantedItems: [] }],
+    ['DELETE', '/gardens/bad'],
+    ['DELETE', '/gardens/1/plants/not-an-id'],
+    ['GET', '/advice/garden/1e2'],
+    ['GET', '/tasks?gardenId=1&gardenId=2'],
+    ['GET', '/activities?gardenId=bad'],
+    ['GET', '/tasks?gardenId='],
+    ['GET', '/activities?gardenId=0'],
+    ['GET', '/gardens/-1'],
+    ['POST', '/tasks', { ...task, garden_id: '1abc' }],
+    ['POST', '/activities', { ...activity, garden_id: 2147483648 }],
+    ['PATCH', '/tasks/bad', { status: 'completed' }],
+    ['PUT', '/activities/1.5', activity],
+    ['DELETE', '/tasks/2147483648'],
+    ['DELETE', '/activities/bad']
+  ];
+  for (const [method, route, body] of cases) {
+    const result = await request(route, body, cookie, 400, method);
+    assert.equal(result.body.code, 'VALIDATION_ERROR', route);
+    assert.ok(result.body.errors, route);
+  }
+  await request('/gardens/bad', null, null, 401);
+  await request('/gardens/2147483647', null, cookie, 404);
+  await request('/plants/tomato', null, cookie);
+  console.log('PASS: invalid numeric IDs return 400, authentication, not-found and text IDs preserved');
 }
 
 async function validateDemo(request) {
@@ -104,7 +110,7 @@ async function validateDemo(request) {
   const demoPassword = demoSection.match(/- Password:\s*(\S+)/)?.[1];
   assert.ok(email);
   assert.ok(demoPassword);
-  const [users] = await db.query('SELECT id, email, role, preferences FROM garden_plotter.users');
+  const { rows: users } = await db.query('SELECT id, email, role, preferences FROM users');
   assert.equal(users.length, 1, 'Seed must create only the required demo user');
   assert.equal(users[0].id, 1);
   assert.equal(users[0].email, email);
@@ -114,6 +120,13 @@ async function validateDemo(request) {
   const demo = await request('/auth/login', { email, password: demoPassword });
   assert.ok(demo.cookie, 'Documented demo credentials must issue a session');
   assert.equal(demo.body.user.isProtectedDemo, true);
+  await validateNumericIds(request, demo.cookie);
+  const catalogue = (await request('/plants', null, demo.cookie)).body;
+  assert.equal(catalogue.length, 103);
+  assert.equal(catalogue[0].category, 'vegetables');
+  assert.ok(catalogue.find(p => p.id === 'tomato').companion_plants.includes('basil'));
+  await request('/advice/plant/tomato', null, demo.cookie);
+  await request('/advice/garden/1', null, demo.cookie);
   const profile = await request('/users/profile', null, demo.cookie);
   assert.equal(profile.body.preferences, null);
   const gardens = (await request('/gardens', null, demo.cookie)).body;
@@ -148,11 +161,81 @@ async function validateDemo(request) {
   assert.equal(summaries.length, 5);
   assert.ok(summaries.every(garden => garden.isDeletionProtected));
   for (const [table, expected] of [['gardens', 5], ['planted_items', 65], ['garden_tasks', 23], ['garden_activities', 40]]) {
-    const [[row]] = await db.query(`SELECT COUNT(*) AS count FROM garden_plotter.${table}`);
+    const { rows: [row] } = await db.query(`SELECT COUNT(*)::int AS count FROM ${table}`);
     assert.equal(row.count, expected, `${table}: blocked requests must preserve all canonical data`);
   }
   await request('/auth/logout', {}, demo.cookie);
   console.log('PASS: documented demo login, unset preferences, and populated garden/planner/tracker API data');
+}
+
+async function validateDatabase() {
+  // All acquisitions share the same queue, including one-off pool queries.
+  const held = await db.connect();
+  const queued = db.query('SELECT 1 AS probe');
+  try {
+    await assert.rejects(db.connect(), { code: 'DB_QUEUE_FULL' });
+    await assert.rejects(db.query('SELECT 1'), { code: 'DB_QUEUE_FULL' });
+  } finally {
+    held.release();
+  }
+  assert.equal((await queued).rows[0].probe, 1);
+  for (const [sql, code] of [
+    ["UPDATE garden_tasks SET is_recurring = TRUE, recurring_pattern = NULL WHERE id = 1", '23514'],
+    ["UPDATE garden_tasks SET task_type = 'unknown' WHERE id = 1", '23514'],
+    ["UPDATE gardens SET user_id = -1 WHERE id = 1", '23503'],
+    ["UPDATE gardens SET demo_showcase_key = 'garden-2' WHERE id = 1", '23505'],
+    ["UPDATE users SET session_version = -1 WHERE id = 1", '23514'],
+    ["INSERT INTO users (username,email,password_hash) VALUES ('duplicate',' DEMO@PLANTPLOTTER.COM ','test')", '23505']
+  ]) await assert.rejects(db.query(sql), { code });
+  console.log('PASS: bounded pool, queue recovery, domain, ownership and uniqueness constraints');
+}
+
+async function validatePlanner(request, cookie, id) {
+  assert.ok(Number.isInteger(id) && id > 5);
+  const garden = { name: 'Personal layout', width: 5, height: 4 };
+  const plant = { plant_id: 'basil', plant_name: 'Basil', plant_category: 'herbs',
+    x_position: 1, y_position: 2, planted_date: '2026-03-08' };
+  const layout = { garden, plantedItems: [plant] };
+  await request('/gardens/1/planner', layout, cookie, 404, 'PUT');
+  await request('/gardens/1', null, cookie, 404);
+  await request(`/gardens/${id}/planner`, layout, cookie, 200, 'PUT');
+  const readPlants = async () => (await request(`/gardens/${id}/plants`, null, cookie)).body;
+  const saved = await readPlants();
+  assert.equal(saved[0].plantedDate, plant.planted_date);
+  assert.ok(saved[0].id > 65);
+  await db.query("ALTER TABLE planted_items ADD CONSTRAINT reject_layout CHECK (plant_name <> 'Fail') NOT VALID");
+  try {
+    await request(`/gardens/${id}/planner`, {
+      garden: { ...garden, name: 'Must roll back' }, plantedItems: [plant, { ...plant, plant_name: 'Fail' }]
+    }, cookie, 500, 'PUT');
+  } finally {
+    await db.query('ALTER TABLE planted_items DROP CONSTRAINT reject_layout');
+  }
+  assert.deepEqual(await readPlants(), saved);
+  const list = (await request('/gardens', null, cookie)).body;
+  assert.deepEqual(list.map(row => row.name), [garden.name]);
+  const task = (await request('/tasks', { garden_id: id, task_type: 'water', title: 'Monthly',
+    due_date: '2099-01-31', is_recurring: true, recurring_pattern: 'monthly' }, cookie, 201)).body;
+  assert.ok(task.id > 23);
+  await Promise.all([1, 2].map(() => request(`/tasks/${task.id}`, { status: 'completed' }, cookie, 200, 'PATCH')));
+  const tasks = (await request(`/tasks?gardenId=${id}`, null, cookie)).body;
+  assert.deepEqual(tasks.map(t => [t.due_date, t.status]), [['2099-01-31', 'completed'], ['2099-02-28', 'pending']]);
+  for (const time of [null, '09:15']) {
+    const activity = (await request('/activities', { garden_id: id, activity_type: 'watered',
+      activity_time: time, activity_date: '2026-03-08' }, cookie, 201)).body;
+    assert.ok(activity.id > 40);
+  }
+  const history = (await request(`/activities?gardenId=${id}&date=2026-03-08`, null, cookie)).body;
+  assert.deepEqual(history.map(a => a.activity_time), ['09:15:00', null]);
+  assert.ok(history.every(a => a.activity_date === '2026-03-08'));
+  const first = history[0];
+  const update = { activity_type: 'pruned', activity_date: '2026-03-09' };
+  for (const fields of [update, { ...update, activity_time: null }]) {
+    const edited = await request(`/activities/${first.id}`, fields, cookie, 200, 'PUT');
+    assert.equal(edited.body.activity_time, fields === update ? '09:15:00' : null);
+  }
+  assert.equal((await request('/activities?date=2026-03-09', null, cookie)).body.length, 1);
+  console.log('PASS: isolated planner save and rollback, date handling, concurrent recurrence and activity ordering');
 }
 
 async function validateAuth(port) {
@@ -164,9 +247,10 @@ async function validateAuth(port) {
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(5000)
     });
-    assert.equal(response.status, expected, `${route}: unexpected HTTP status`);
+    if (Array.isArray(expected)) assert.ok(expected.includes(response.status), route + ': ' + response.status);
+    else assert.equal(response.status, expected, `${route}: unexpected HTTP status`);
     const result = await response.json();
-    return { body: result, cookie: response.headers.get('set-cookie')?.split(';')[0] };
+    return { status: response.status, body: result, cookie: response.headers.get('set-cookie')?.split(';')[0] };
   };
   await eventually(async () => {
     if (backend.exitCode !== null) throw new Error('Backend exited before becoming ready');
@@ -181,7 +265,7 @@ async function validateAuth(port) {
   const newPassword = 'SchemaChanged!2026';
   const pending = await request('/auth/register', { username: 'Schema Check', email, password: oldPassword }, null, 202);
   assert.ok(pending.cookie.startsWith('plantplotter_signup='));
-  const [[count]] = await db.query('SELECT COUNT(*) AS count FROM garden_plotter.users WHERE email = ?', [email]);
+  const { rows: [count] } = await db.query('SELECT COUNT(*)::int AS count FROM users WHERE email = $1', [email]);
   assert.equal(count.count, 0, 'Signup must not create a user before verification');
   await request('/auth/verify', null, pending.cookie, 401);
   await request('/auth/login', { email, password: oldPassword }, null, 401);
@@ -190,22 +274,24 @@ async function validateAuth(port) {
   const registered = await request('/auth/register/verify', { ...pending.body.pending, code }, pending.cookie, 201);
   assert.ok(registered.cookie.startsWith('plantplotter_session='));
   await request('/auth/register/verify', { ...pending.body.pending, code }, pending.cookie, 400);
-  const [[verified]] = await db.query('SELECT email_verified FROM garden_plotter.users WHERE email = ?', [email]);
-  assert.equal(verified.email_verified, 1);
+  const { rows: [verified] } = await db.query('SELECT email_verified FROM users WHERE email = $1', [email]);
+  assert.equal(verified.email_verified, true);
   const loggedIn = await request('/auth/login', { email, password: oldPassword });
   assert.ok(loggedIn.cookie, 'Login must issue a session cookie');
   await request('/auth/verify', null, loggedIn.cookie);
   await request('/auth/forgot-password', { email });
   await eventually(() => /Dev reset link: (\S+)/.test(backendOutput), 'development reset link');
   const token = new URL(backendOutput.match(/Dev reset link: (\S+)/)[1]).searchParams.get('token');
-  const [rows] = await db.execute('SELECT reset_password_token_hash, reset_password_expires, session_version FROM garden_plotter.users WHERE email = ?', [email]);
+  const { rows } = await db.query('SELECT reset_password_token_hash, reset_password_expires, session_version FROM users WHERE email = $1', [email]);
   const { createHash } = require('node:crypto');
   assert.equal(rows[0].reset_password_token_hash, createHash('sha256').update(token).digest('hex'));
   assert.ok(rows[0].reset_password_expires > new Date());
   assert.equal(rows[0].session_version, 0);
   await request('/auth/reset-password', { token: 'invalid', password: newPassword, confirmPassword: newPassword }, null, 400);
-  await request('/auth/reset-password', { token, password: newPassword, confirmPassword: newPassword });
-  const [resetRows] = await db.execute('SELECT reset_password_token_hash, reset_password_expires, session_version FROM garden_plotter.users WHERE email = ?', [email]);
+  const resets = await Promise.all([1, 2].map(() =>
+    request('/auth/reset-password', { token, password: newPassword, confirmPassword: newPassword }, null, [200, 400])));
+  assert.deepEqual(resets.map(r => r.status).sort(), [200, 400]);
+  const { rows: resetRows } = await db.query('SELECT reset_password_token_hash, reset_password_expires, session_version FROM users WHERE email = $1', [email]);
   assert.equal(resetRows[0].reset_password_token_hash, null);
   assert.equal(resetRows[0].reset_password_expires, null);
   assert.equal(resetRows[0].session_version, 1);
@@ -215,6 +301,7 @@ async function validateAuth(port) {
   const newLogin = await request('/auth/login', { email, password: newPassword });
   await request('/auth/verify', null, newLogin.cookie);
   const ownGarden = await request('/gardens', { name: 'Personal experiment', width: 4, height: 4 }, newLogin.cookie, 201);
+  await validatePlanner(request, newLogin.cookie, ownGarden.body.id);
   for (const [route, body] of [
     ['tasks', { garden_id: ownGarden.body.id, title: 'Water basil', due_date: '2099-01-01', task_type: 'water' }],
     ['activities', { garden_id: ownGarden.body.id, activity_type: 'watered' }]
@@ -224,41 +311,55 @@ async function validateAuth(port) {
     await request(`/${route}/${created.body.id}`, {}, newLogin.cookie, 200, 'DELETE');
   }
   await request(`/gardens/${ownGarden.body.id}`, {}, newLogin.cookie, 200, 'DELETE');
+  for (const table of ['planted_items', 'garden_tasks', 'garden_activities']) {
+    const children = await db.query(`SELECT id FROM ${table} WHERE garden_id = $1`, [ownGarden.body.id]);
+    assert.equal(children.rowCount, 0, table + ' must cascade on garden deletion');
+  }
+  const preserved = await request('/gardens', { name: 'Keep across restore', width: 3, height: 3 }, newLogin.cookie, 201);
   await request('/auth/reset-password', { token, password: newPassword, confirmPassword: newPassword }, null, 400);
   console.log('PASS: backend registration, login, password reset, token consumption, and session revocation');
   await require('./validateDemoRestore')(db, request, runRestore);
+  const personal = await request('/gardens', null, newLogin.cookie);
+  assert.deepEqual(personal.body.map(garden => garden.id), [preserved.body.id]);
+  await request('/users/account', { password: 'wrong' }, newLogin.cookie, 403, 'DELETE');
+  const deletions = await Promise.all([1, 2].map(() =>
+    request('/users/account', { password: newPassword }, newLogin.cookie, [200, 401, 404], 'DELETE')));
+  assert.equal(deletions.filter(r => r.status === 200).length, 1);
+  await request('/auth/verify', null, newLogin.cookie, 401);
+  assert.equal((await db.query('SELECT id FROM gardens WHERE id = $1', [preserved.body.id])).rowCount, 0);
+  console.log('PASS: concurrent reset and account deletion, session revocation');
 }
 
 async function main() {
-  console.log('Starting disposable MySQL 8.4 (Docker may download the image)...');
-  await docker(['run', '--detach', '--rm', '--name', container, '--publish', '127.0.0.1::3306',
-    '--env', `MYSQL_ROOT_PASSWORD=${password}`, '--env', 'MYSQL_ROOT_HOST=%', 'mysql:8.4']);
+  console.log('Starting disposable PostgreSQL 16 (Docker may download the image)...');
+  await docker(['run', '--detach', '--rm', '--name', container, '--publish', '127.0.0.1::5432',
+    '--env', `POSTGRES_PASSWORD=${password}`, '--env', 'POSTGRES_DB=garden_plotter', 'postgres:16-alpine']);
   created = true;
-  const { stdout } = await docker(['port', container, '3306/tcp']);
+  const { stdout } = await docker(['port', container, '5432/tcp']);
   const dbPort = Number(stdout.trim().split(':').pop());
-  await eventually(async () => {
-    try {
-      db = await mysql.createConnection({ host: '127.0.0.1', port: dbPort, user: 'root', password, connectTimeout: 1000 });
-      return true;
-    } catch { return false; }
-  }, 'MySQL startup');
-
-  const schema = read('plantPlotterSchema.sql');
-  await importSql(schema);
-  await importSql(read('data_instance.sql'));
-  const expected = await snapshot();
-  for (const name of ['users', 'gardens', 'planted_items', 'garden_activities', 'garden_tasks', 'plant_library']) {
-    const [rows] = await db.query(`SELECT COUNT(*) AS count FROM garden_plotter.${name}`);
-    assert.ok(rows[0].count > 0, `Seed must populate ${name}`);
-  }
-  console.log('PASS: fresh schema and demo seed imported with no migrations');
-
+  assert.ok(Number.isInteger(dbPort) && dbPort > 0);
   const apiPort = await freePort();
-  validationEnv = { ...process.env, NODE_ENV: 'test', PORT: String(apiPort), JWT_SECRET: randomBytes(32).toString('hex'),
-      DB_HOST: '127.0.0.1', DB_PORT: String(dbPort), DB_USER: 'root', DB_PASSWORD: password,
+  validationEnv = { ...process.env, NODE_ENV: 'test', TZ: 'Pacific/Auckland', SIGNUP_EMAIL_MODE: 'email', PORT: String(apiPort), JWT_SECRET: randomBytes(32).toString('hex'),
+      DB_HOST: '127.0.0.1', DB_PORT: String(dbPort), DB_USER: 'postgres', DB_PASSWORD: password,
       DB_NAME: 'garden_plotter', DB_SSL: 'false', DB_SSL_CA_PATH: '', DB_CONNECT_TIMEOUT_MS: '2000',
+      DB_QUEUE_LIMIT: '50', DB_CONNECTION_LIMIT: '10', DB_IDLE_TIMEOUT_MS: '60000',
       EMAIL_PROVIDER: '', EMAIL_FROM: '', RESEND_API_KEY: '', SENDGRID_API_KEY: '',
       PASSWORD_RESET_BASE_URL: 'http://localhost:3000/reset-password' };
+  const config = buildDatabasePoolConfig({ env: validationEnv });
+  db = createDatabasePool({ ...config, max: 1, queueLimit: 1 });
+  await eventually(async () => {
+    try { await db.query('SELECT 1'); return true; } catch { return false; }
+  }, 'PostgreSQL startup');
+  await db.query(read('plantPlotterSchema.sql'));
+  await db.query(read('data_instance.sql'));
+  for (const [table, expected] of Object.entries({
+    users: 1, plant_library: 103, gardens: 5, planted_items: 65, garden_tasks: 23, garden_activities: 40
+  })) {
+    const { rows } = await db.query(`SELECT count(*)::int AS count FROM ${table}`);
+    assert.equal(rows[0].count, expected, table);
+  }
+  console.log('PASS: fresh PostgreSQL schema and exact seed counts');
+  await validateDatabase();
   backend = spawn(process.execPath, ['--require', path.resolve(__dirname, 'fixtures/validationEmail.js'), path.resolve(__dirname, '../server.js')], {
     cwd: workDir, windowsHide: true, env: validationEnv, stdio: ['ignore', 'pipe', 'pipe', 'ipc']
   });
@@ -268,74 +369,13 @@ async function main() {
   backend.stderr.on('data', chunk => { backendOutput += chunk; });
   await validateAuth(apiPort);
   await stopBackend();
-  await require('./validateSignup')(db, validationEnv);
-
-  const repeatable = ['email_verification_migration.sql', 'password_reset_migration.sql', 'performance_indexes.sql', 'task_type_options_migration.sql'];
-  for (const file of repeatable) await importSql(read(file));
-  assert.deepEqual(await snapshot(), expected, 'Repeatable upgrades must preserve fresh definitions');
-
-  // Reconstruct the established pre-migration definitions inside this owned container.
-  let older = schema
-    .replace(/CREATE TABLE (?:pending_signups|signup_limits) \([\s\S]*?\) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;/g, '')
-    .replace(/    demo_showcase_key[^\n]*\n/g, '')
-    .replace(/    UNIQUE KEY uq_\w+_demo_showcase[^\n]*\n/g, '')
-    .replace(/    (?:session_version|notes VARCHAR\(2000\)|reset_password_token_hash|reset_password_expires)[^\n]*\n/g, '')
-    .replace(/    INDEX (?:idx_users_reset_password_token_hash|idx_plant_library_name|idx_plant_library_category_name|idx_gardens_user_updated|idx_planted_items_garden_created|idx_garden_activities_user_garden_date_time|idx_garden_tasks_user_garden_due)[^\n]*\n/g, '')
-    .replace(/    CONSTRAINT chk_task_recurrence CHECK \([\s\S]+?\n    \),\r?\n/, '')
-    .replace("'treat', 'other', ", '')
-    .replace('is_recurring BOOLEAN NOT NULL DEFAULT FALSE', 'is_recurring BOOLEAN DEFAULT FALSE')
-    .replace('    last_login TIMESTAMP NULL,', '    password_reset_token VARCHAR(255),\n    password_reset_expires TIMESTAMP NULL,\n    last_login TIMESTAMP NULL,')
-    .replace(/,\r?\n\)/g, '\n)');
-  assert.notEqual(older, schema);
-  await db.query('DROP DATABASE garden_plotter'); // Only the newly created container is reachable here.
-  await importSql(older);
-  const legacySeed = read('data_instance.sql')
-    .replace(/demo_showcase_key, /g, '')
-    .replace(/\('(?:garden|task|activity)-\d+', /g, '(');
-  await importSql(legacySeed);
-  // The demo owner need not be user 1. Keep a separate normal account/data set.
-  await db.query("UPDATE garden_plotter.users SET email = 'normal@example.com' WHERE id = 1");
-  await db.query("INSERT INTO garden_plotter.users (id, username, email, password_hash) VALUES (7, 'Demo', '  DEMO@plantplotter.com  ', 'test-only-hash')");
-  for (const table of ['gardens', 'garden_tasks', 'garden_activities']) {
-    await db.query(`UPDATE garden_plotter.${table} SET user_id = 7 WHERE user_id = 1`);
+  const previousDir = process.cwd();
+  try {
+    process.chdir(workDir); // Isolate dotenv in the signup service's configuration imports.
+    await require('./validateSignup')(db, validationEnv);
+  } finally {
+    process.chdir(previousDir);
   }
-  // Include normal-owned IDs inside the seed ranges: IDs alone must never mark them.
-  await db.query('UPDATE garden_plotter.gardens SET user_id = 1 WHERE id = 5');
-  for (const table of ['garden_tasks', 'garden_activities']) {
-    await db.query(`UPDATE garden_plotter.${table} SET user_id = 1 WHERE garden_id = 5`);
-  }
-  await db.query("INSERT INTO garden_plotter.gardens (id, user_id, name, width, height) VALUES (900, 1, 'Normal garden', 4, 4)");
-  await db.query("INSERT INTO garden_plotter.garden_tasks (id, user_id, garden_id, title, due_date, task_type) VALUES (900, 1, 900, 'Normal task', '2026-09-15', 'water')");
-  await db.query("INSERT INTO garden_plotter.garden_activities (id, user_id, garden_id, activity_type, activity_date) VALUES (900, 1, 900, 'watered', '2026-09-15')");
-  const originalRows = {};
-  for (const table of ['gardens', 'garden_tasks', 'garden_activities']) {
-    originalRows[table] = (await db.query(`SELECT id, user_id, created_at, updated_at FROM garden_plotter.${table} ORDER BY id`))[0];
-  }
-  await importSql(read('demo_showcase_protection_migration.sql'));
-  for (const [table, prefix, count] of [['gardens', 'garden', 5], ['garden_tasks', 'task', 23], ['garden_activities', 'activity', 40]]) {
-    const [rows] = await db.query(`SELECT id, user_id, created_at, updated_at, demo_showcase_key FROM garden_plotter.${table} ORDER BY id`);
-    assert.deepEqual(rows.map(({ demo_showcase_key, ...row }) => row), originalRows[table], `${table}: migration preserves ownership and timestamps`);
-    assert.equal(rows.filter(row => row.demo_showcase_key).length, originalRows[table].filter(row => row.user_id === 7 && row.id <= count).length);
-    assert.ok(rows.every(row => row.demo_showcase_key === (row.user_id === 7 ? `${prefix}-${row.id}` : null)));
-  }
-  console.log('PASS: showcase migration scopes to stored demo owner and preserves normal data/timestamps');
-  await db.query("UPDATE garden_plotter.users SET password_reset_token = 'legacy-marker' WHERE id = 1");
-  await db.query("UPDATE garden_plotter.garden_tasks SET is_recurring = FALSE WHERE recurring_pattern = 'daily'");
-  for (const file of ['email_verification_migration.sql', 'password_reset_migration.sql', 'session_version_migration.sql', 'task_notes_migration.sql',
-    'task_type_options_migration.sql', 'task_recurrence_migration.sql', 'performance_indexes.sql']) {
-    await importSql(read(file));
-  }
-  assert.deepEqual(await snapshot(), expected, 'Upgraded definitions must match fresh schema');
-  for (const file of repeatable) await importSql(read(file));
-  assert.deepEqual(await snapshot(), expected, 'Repeated upgrades must preserve definitions');
-  const [legacy] = await db.query('SELECT password_reset_token, reset_password_token_hash, session_version FROM garden_plotter.users WHERE id = 1');
-  assert.equal(legacy[0].password_reset_token, 'legacy-marker');
-  assert.equal(legacy[0].reset_password_token_hash, null);
-  assert.equal(legacy[0].session_version, 0);
-  const [tasks] = await db.query("SELECT is_recurring, notes FROM garden_plotter.garden_tasks WHERE recurring_pattern = 'daily'");
-  assert.ok(tasks.length);
-  assert.ok(tasks.every(task => task.is_recurring === 1 && task.notes === null));
-  console.log('PASS: older-schema upgrades, definition parity, data preservation, and repeatable migrations');
 }
 
 main().catch(error => {
