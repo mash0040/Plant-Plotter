@@ -19,6 +19,7 @@ private-screenshots/
 
 # Local agent and planning artifacts
 /AGENTS.md
+/plantplotter/AGENTS.md
 /PRODUCT.md
 /DESIGN.md
 /.impeccable/
