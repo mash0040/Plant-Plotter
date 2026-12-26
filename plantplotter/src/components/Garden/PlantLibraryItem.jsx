@@ -3,10 +3,11 @@ import { useDraggable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
 import { Info, Grid } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
+import useHydrated from '@/hooks/useHydrated';
 
 export default function PlantLibraryItem({ plant, onPlantRow, onInfo, disableDrag = false }) {
   const [isDragReady, setIsDragReady] = useState(false);
-  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const isTouchDevice = useHydrated() && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
   const longPressTimer = useRef(null);
 
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
@@ -19,10 +20,6 @@ export default function PlantLibraryItem({ plant, onPlantRow, onInfo, disableDra
     transform: disableDrag ? undefined : CSS.Translate.toString(transform),
     opacity: isDragging ? 0.5 : 1,
   };
-
-  useEffect(() => {
-    setIsTouchDevice('ontouchstart' in window || navigator.maxTouchPoints > 0);
-  }, []);
 
   const handleTouchStart = (e) => {
     if (longPressTimer.current) {

@@ -7,7 +7,13 @@ import useAccessibleDialog from '@/hooks/useAccessibleDialog';
 import { getTrackerFailureMessage } from '@/hooks/useTrackerFeedback';
 import { getDefaultActivityTime, getTimeSeconds, isValidActivityTime } from '@/lib/trackerTime';
 
-export default function ActivityEditModal({ 
+export default function ActivityEditModal(props) {
+  if (!props.isOpen) return null;
+  const key = props.activity?.id ?? `new-${props.selectedGarden?.id ?? props.gardens?.[0]?.id ?? ''}-${props.selectedDate ?? ""}`;
+  return <ActivityEditor key={key} {...props} />;
+}
+
+function ActivityEditor({
   isOpen, 
   onClose, 
   activity, 
@@ -17,15 +23,6 @@ export default function ActivityEditModal({
   selectedGarden,
   selectedDate
 }) {
-  const [formData, setFormData] = useState({
-    activity_type: '',
-    plant_name: '',
-    notes: '',
-    garden_id: '',
-    activity_date: '',
-    activity_time: ''
-  });
-  
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState('');
@@ -77,39 +74,25 @@ export default function ActivityEditModal({
     return labelMap[normalizedType] || normalizedType;
   };
 
-  const getPlantedItemName = (item) => item?.name || item?.plant_name || item?.plantName || '';
+  const [formData, setFormData] = useState(() => activity ? {
+      activity_type: getBackendSafeActivityType(activity.activity_type || activity.activity) || '',
+      plant_name: activity.plant_name || '',
+      notes: activity.notes || '',
+      garden_id: activity.garden_id || (selectedGarden ? selectedGarden.id : ''),
+      activity_date: activity.activity_date ? getDateKey(activity.activity_date) : getTodayDateKey(),
+      activity_time: activity.activity_time !== undefined
+        ? activity.activity_time || ''
+        : getTimeSeconds(activity.time) === null ? '' : new Date(getTimeSeconds(activity.time) * 1000).toISOString().slice(11, 19)
+  } : {
+      activity_type: '',
+      plant_name: '',
+      notes: '',
+      garden_id: selectedGarden ? selectedGarden.id : (gardens.length > 0 ? gardens[0].id : ''),
+      activity_date: selectedDate || getTodayDateKey(),
+      activity_time: getDefaultActivityTime(selectedDate || getTodayDateKey())
+  });
 
-  // Load activity data when modal opens
-  useEffect(() => {
-    if (isOpen && activity) {
-      setFormData({
-        activity_type: getBackendSafeActivityType(activity.activity_type || activity.activity) || '',
-        plant_name: activity.plant_name || '',
-        notes: activity.notes || '',
-        garden_id: activity.garden_id || (selectedGarden ? selectedGarden.id : ''),
-        activity_date: activity.activity_date ? getDateKey(activity.activity_date) : getTodayDateKey(),
-        activity_time: activity.activity_time !== undefined
-          ? activity.activity_time || ''
-          : getTimeSeconds(activity.time) === null ? '' : new Date(getTimeSeconds(activity.time) * 1000).toISOString().slice(11, 19)
-      });
-      setError('');
-      setFieldErrors({});
-      setShowDeleteConfirm(false);
-    } else if (isOpen && !activity) {
-      // New activity
-      setFormData({
-        activity_type: '',
-        plant_name: '',
-        notes: '',
-        garden_id: selectedGarden ? selectedGarden.id : (gardens.length > 0 ? gardens[0].id : ''),
-        activity_date: selectedDate || getTodayDateKey(),
-        activity_time: getDefaultActivityTime(selectedDate || getTodayDateKey())
-      });
-      setError('');
-      setFieldErrors({});
-      setShowDeleteConfirm(false);
-    }
-  }, [isOpen, activity, gardens, selectedGarden, selectedDate]);
+  const getPlantedItemName = (item) => item?.name || item?.plant_name || item?.plantName || '';
 
   useEffect(() => {
     if (error && errorRef.current) {

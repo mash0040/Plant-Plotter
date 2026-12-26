@@ -44,59 +44,49 @@ function AllGardensContent() {
   const [gardenPendingDelete, setGardenPendingDelete] = useState(null);
   const messageRef = useRef(null);
 
-  useEffect(() => {
-    if (searchParams.get('create') !== 'true') return;
+  const query = searchParams.toString();
+  const [handledQuery, setHandledQuery] = useState(null);
+  const create = searchParams.get('create') === 'true';
+  const saved = searchParams.get('saved') === 'true' && !!searchParams.get('gardenId');
 
-    setSelectedGarden(null);
-    setCreationReturnPath(getGardenCreationReturnPath(searchParams.get('returnTo')));
-    setIsFormOpen(true);
-
-    // Consume the request so closing, refreshing, or returning does not reopen it.
-    const remainingParams = new URLSearchParams(searchParams.toString());
-    remainingParams.delete('create');
-    remainingParams.delete('returnTo');
-    const query = remainingParams.toString();
-    window.history.replaceState(null, '', query ? `/gardens?${query}` : '/gardens');
-  }, [searchParams]);
-
-  // Check for success parameters from garden planner
-  useEffect(() => {
-    const saved = searchParams.get('saved');
-    const gardenId = searchParams.get('gardenId');
-    
-    if (saved === 'true' && gardenId) {
+  // The same page can receive a new navigation while it is already mounted.
+  if (query !== handledQuery) {
+    setHandledQuery(query);
+    if (create) {
+      setSelectedGarden(null);
+      setCreationReturnPath(getGardenCreationReturnPath(searchParams.get('returnTo')));
+      setIsFormOpen(true);
+    }
+    if (saved) {
       setSuccessMessage('Garden saved.');
       setShowSuccessMessage(true);
-      
-      // Hide success message after 5 seconds
-      setTimeout(() => {
-        setShowSuccessMessage(false);
-      }, 5000);
-      
-      // Clear URL parameters
-      window.history.replaceState({}, '', '/gardens');
     }
-  }, [searchParams]);
+  }
 
   useEffect(() => {
-    loadGardens();
-  }, []);
+    if (!create && !saved) return;
+    const remaining = new URLSearchParams(query);
+    if (create) {
+      remaining.delete('create');
+      remaining.delete('returnTo');
+    }
+    if (saved) {
+      remaining.delete('saved');
+      remaining.delete('gardenId');
+    }
+    const suffix = remaining.toString();
+    window.history.replaceState(null, '', suffix ? `/gardens?${suffix}` : '/gardens');
+  }, [create, saved, query]);
 
   useEffect(() => {
-    if ((!showSuccessMessage && !error) || !messageRef.current) return;
+    if (!showSuccessMessage) return;
+    const duration = successMessage === 'Garden saved.' ? 5000 : 3000;
+    const timeout = setTimeout(() => setShowSuccessMessage(false), duration);
+    return () => clearTimeout(timeout);
+  }, [showSuccessMessage, successMessage]);
 
-    messageRef.current.scrollIntoView({
-      behavior: 'smooth',
-      block: 'start'
-    });
-  }, [showSuccessMessage, error]);
-
-  const loadGardens = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      
-      const gardens = await apiClient.getGardenSummaries();
+  const requestGardens = () => {
+    return apiClient.getGardenSummaries().then(gardens => {
       
       if (!Array.isArray(gardens)) {
         throw new Error('Invalid response format from API');
@@ -105,7 +95,7 @@ function AllGardensContent() {
       // Gardens are already transformed by the API client
       setGardens(gardens);
       
-    } catch (error) {
+    }).catch(error => {
       console.error('Failed to load gardens from API:', error);
       if (isAuthenticationError(error)) {
         setGardens([]);
@@ -134,10 +124,29 @@ function AllGardensContent() {
         setGardens([]);
         setError(errorMessage);
       }
-    } finally {
+    }).finally(() => {
       setLoading(false);
-    }
+    });
   };
+
+  const loadGardens = () => {
+    setLoading(true);
+    setError(null);
+    return requestGardens();
+  };
+
+  useEffect(() => {
+    requestGardens();
+  }, []);
+
+  useEffect(() => {
+    if ((!showSuccessMessage && !error) || !messageRef.current) return;
+
+    messageRef.current.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    });
+  }, [showSuccessMessage, error]);
 
   const getStatusColor = (status) => {
     switch (status) {
@@ -186,7 +195,6 @@ function AllGardensContent() {
       
       setSuccessMessage(`"${gardenToDelete.name}" deleted.`);
       setShowSuccessMessage(true);
-      setTimeout(() => setShowSuccessMessage(false), 3000);
     } catch (error) {
       console.error('Failed to delete garden via API:', error);
       if (isAuthenticationError(error)) {
@@ -294,7 +302,6 @@ function AllGardensContent() {
       await loadGardens();
       
       setShowSuccessMessage(true);
-      setTimeout(() => setShowSuccessMessage(false), 3000);
       
       setIsFormOpen(false);
       setSelectedGarden(null);

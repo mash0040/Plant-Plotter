@@ -16,24 +16,36 @@ const getUserWithDisplayName = (userData = {}) => ({
 });
 
 export const AuthProvider = ({ children }) => {
+  const value = useAuthState();
+  return createElement(AuthContext.Provider, { value }, children);
+};
+
+function useAuthState() {
   const router = useRouter();
-  const [user, setUser] = useState(null);
+  const [user, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const initialAuthRequest = useRef(null);
+  // Only profile reads share a signal. End their lifetime on a session change.
+  const profileRequests = useRef(null);
+  const resetProfileRequests = useCallback(() => {
+    profileRequests.current?.abort();
+    profileRequests.current = new AbortController();
+    return profileRequests.current.signal;
+  }, []);
 
-  // A user action supersedes the startup lookup, including its loading state.
-  const cancelInitialAuth = () => {
-    initialAuthRequest.current?.abort();
-    initialAuthRequest.current = null;
-  };
   // Tracks whether the user was authenticated during this tab's lifetime.
   // We only show "Your session expired" if a real, established session was lost —
   // not on the initial cookie check for an anonymous visitor.
   const hadActiveSessionRef = useRef(false);
+  const setUser = useCallback(nextUser => {
+    // An expiry event can arrive before React runs passive effects.
+    hadActiveSessionRef.current = Boolean(nextUser);
+    setCurrentUser(nextUser);
+  }, []);
 
   // Function to fetch fresh user profile from API
   const fetchUserProfile = useCallback(async (skipLoading = false, suppressAuthExpired = false) => {
+    const { signal } = profileRequests.current;
     try {
       if (!skipLoading) {
         setLoading(true);
@@ -44,7 +56,8 @@ export const AuthProvider = ({ children }) => {
         throw new Error('getProfile method not found in apiClient');
       }
       
-      const userData = await apiClient.getProfile({ suppressAuthExpired });
+      const userData = await apiClient.getProfile({ suppressAuthExpired, signal });
+      if (signal.aborted) return null;
       
       if (!userData) {
         return null;
@@ -58,6 +71,7 @@ export const AuthProvider = ({ children }) => {
       return userWithDisplayName;
       
     } catch (error) {
+      if (signal.aborted) return null;
       // Handle authentication errors
       if (isAuthenticationError(error)) {
         if (suppressAuthExpired) {
@@ -66,7 +80,6 @@ export const AuthProvider = ({ children }) => {
           apiClient.clearUserSessionStorage();
         }
         setUser(null);
-        hadActiveSessionRef.current = false;
 
         if (!suppressAuthExpired && typeof window !== 'undefined') {
           if (error.code === 'TOKEN_EXPIRED') {
@@ -89,15 +102,14 @@ export const AuthProvider = ({ children }) => {
 
       return null;
     } finally {
-      if (!skipLoading) {
+      if (!skipLoading && !signal.aborted) {
         setLoading(false);
       }
     }
-  }, [router]);
+  }, [router, setUser]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    initialAuthRequest.current = controller;
+    const signal = resetProfileRequests();
 
     // Startup detection is silent and may only update state while still current.
     const initializeAuth = async () => {
@@ -105,32 +117,28 @@ export const AuthProvider = ({ children }) => {
         apiClient.clearLegacyAuthStorage();
         const userData = await apiClient.getProfile({
           suppressAuthExpired: true,
-          signal: controller.signal
+          signal
         });
-        if (!controller.signal.aborted && userData) {
+        if (!signal.aborted && userData) {
           setUser(getUserWithDisplayName(userData));
         }
       } catch (err) {
-        if (!controller.signal.aborted && isAuthenticationError(err)) {
+        if (!signal.aborted && isAuthenticationError(err)) {
           setUser(null);
-          hadActiveSessionRef.current = false;
         }
       } finally {
-        if (!controller.signal.aborted) {
-          initialAuthRequest.current = null;
-          setLoading(false);
-        }
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     initializeAuth();
-    return () => controller.abort();
-  }, []);
+    return () => profileRequests.current?.abort();
+  }, [resetProfileRequests, setUser]);
 
   useEffect(() => {
     const handleAuthExpired = () => {
+      resetProfileRequests();
       const wasAuthenticated = hadActiveSessionRef.current;
-      hadActiveSessionRef.current = false;
       setUser(null);
       setError(null);
       setLoading(false);
@@ -153,26 +161,19 @@ export const AuthProvider = ({ children }) => {
 
     window.addEventListener('plantplotter:auth-expired', handleAuthExpired);
     return () => window.removeEventListener('plantplotter:auth-expired', handleAuthExpired);
-  }, [router]);
-
-  // Mark the session as active once we have a real user.
-  useEffect(() => {
-    if (user) {
-      hadActiveSessionRef.current = true;
-    }
-  }, [user]);
+  }, [router, resetProfileRequests, setUser]);
 
   const login = async (email, password) => {
-    cancelInitialAuth();
+    const signal = resetProfileRequests();
     try {
       setError(null);
       setLoading(true);
       
       const response = await apiClient.login(email, password);
-      
+      signal.throwIfAborted();
       // After successful login, fetch fresh profile data
       const freshUser = await fetchUserProfile(true);
-      
+      signal.throwIfAborted();
       if (!freshUser) {
         // Fallback to response data if profile fetch fails
         const userWithDisplayName = getUserWithDisplayName(response.user);
@@ -181,15 +182,15 @@ export const AuthProvider = ({ children }) => {
       
       return response;
     } catch (error) {
-      setError(getUserFacingErrorMessage(error));
+      if (!signal.aborted) setError(getUserFacingErrorMessage(error));
       throw error;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   const register = async (name, email, password) => {
-    cancelInitialAuth();
+    const signal = resetProfileRequests();
     try {
       setError(null);
       setLoading(true);
@@ -197,30 +198,33 @@ export const AuthProvider = ({ children }) => {
       // Pending signup is not an authenticated user.
       return await apiClient.register(name, email, password);
     } catch (error) {
-      setError(getUserFacingErrorMessage(error));
+      if (!signal.aborted) setError(getUserFacingErrorMessage(error));
       throw error;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   const verifySignup = async (pending, code) => {
-    cancelInitialAuth();
+    const signal = resetProfileRequests();
     setLoading(true);
     try {
       const response = await apiClient.verifySignup(pending, code);
+      signal.throwIfAborted();
       setUser(getUserWithDisplayName(response.user));
       setError(null);
       return response;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   const updateProfile = async (profileData) => {
     try {
       setError(null);
+      const signal = profileRequests.current.signal;
       const response = await apiClient.updateProfile(profileData);
+      if (signal.aborted) return response;
       
       // Fetch fresh data after update to ensure sync
       await fetchUserProfile(true);
@@ -236,8 +240,9 @@ export const AuthProvider = ({ children }) => {
     try {
       setError(null);
       const response = await apiClient.deleteAccount(password);
+      resetProfileRequests();
+      setLoading(false);
       apiClient.clearUserSessionStorage();
-      hadActiveSessionRef.current = false;
       setUser(null);
       if (typeof window !== 'undefined') {
         try {
@@ -257,7 +262,8 @@ export const AuthProvider = ({ children }) => {
   const logout = async () => {
     try {
       await apiClient.logout();
-      hadActiveSessionRef.current = false;
+      resetProfileRequests();
+      setLoading(false);
       setUser(null);
       setError(null);
       if (typeof window !== 'undefined') {
@@ -274,9 +280,9 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const clearError = () => setError(null);
+  const clearError = useCallback(() => setError(null), []);
 
-  const value = {
+  return {
     user,
     login,
     register,
@@ -290,9 +296,7 @@ export const AuthProvider = ({ children }) => {
     isAuthenticated: !!user,
     refreshProfile: fetchUserProfile
   };
-
-  return createElement(AuthContext.Provider, { value }, children);
-};
+}
 
 export const useAuth = () => {
   const context = useContext(AuthContext);

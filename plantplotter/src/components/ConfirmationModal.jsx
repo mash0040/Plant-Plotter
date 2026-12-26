@@ -1,11 +1,14 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import useAccessibleDialog from '@/hooks/useAccessibleDialog';
 
-export default function ConfirmationModal({
-  isOpen,
+export default function ConfirmationModal(props) {
+  return props.isOpen ? <ConfirmationDialog {...props} /> : null;
+}
+
+function ConfirmationDialog({
   title,
   message,
   confirmLabel = 'Confirm',
@@ -19,19 +22,11 @@ export default function ConfirmationModal({
   const cancelButtonRef = useRef(null);
   const descriptionId = useId();
   const { dialogProps, titleId } = useAccessibleDialog({
-    isOpen,
+    isOpen: true,
     onClose: onCancel,
     canDismiss: !isConfirming,
     initialFocusRef: cancelButtonRef
   });
-
-  useEffect(() => {
-    if (isOpen) {
-      setIsConfirming(false);
-    }
-  }, [isOpen]);
-
-  if (!isOpen) return null;
 
   const confirmClasses = variant === 'danger'
     ? 'bg-red-600 hover:bg-red-700 text-white'

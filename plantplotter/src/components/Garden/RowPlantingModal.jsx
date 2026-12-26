@@ -33,9 +33,12 @@ export default function RowPlantingModal({
   const [validationMessage, setValidationMessage] = useState('');
   const validationRef = useRef(null);
 
-  useEffect(() => {
+  const activePlant = isOpen ? plant?.id : null;
+  const [previousPlant, setPreviousPlant] = useState(activePlant);
+  if (previousPlant !== activePlant) {
+    setPreviousPlant(activePlant);
     setValidationMessage('');
-  }, [isOpen, plant?.id]);
+  }
 
   useEffect(() => {
     if (validationMessage) {

@@ -1,6 +1,6 @@
 'use client';
 import { Plus, Minus, Grid, Ruler, Save, Sprout, ArrowLeft } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 export default function ControlPanel({
   dimensions,
@@ -22,11 +22,7 @@ export default function ControlPanel({
   saveError
 }) {
   const [unit, setUnit] = useState('metric');
-  const [inputValues, setInputValues] = useState({
-    width: dimensions.width.toString(),
-    height: dimensions.height.toString(),
-    zoom: Math.round((gridSize / 40) * 100).toString()
-  });
+  const [draft, setDraft] = useState(null);
 
   // Conversion functions
   const metersToFeet = (meters) => (meters * 3.28084).toFixed(2);
@@ -36,118 +32,45 @@ export default function ControlPanel({
 
   const getUnitLabel = () => unit === 'metric' ? 'm' : 'ft';
 
-  useEffect(() => {
-    setInputValues({
-      width: unit === 'imperial' ? metersToFeet(dimensions.width) : dimensions.width.toString(),
-      height: unit === 'imperial' ? metersToFeet(dimensions.height) : dimensions.height.toString(),
-      zoom: gridSizeToZoom(gridSize).toString()
-    });
-  }, [dimensions.width, dimensions.height, gridSize, unit]);
-
-  const getDisplayedDimensionValue = (field) => (
-    unit === 'imperial' ? metersToFeet(dimensions[field]) : dimensions[field].toString()
-  );
+  // Only the field being edited can differ from the committed planner values.
+  const displayed = {
+    width: unit === 'imperial' ? metersToFeet(dimensions.width) : String(dimensions.width),
+    height: unit === 'imperial' ? metersToFeet(dimensions.height) : String(dimensions.height),
+    zoom: String(gridSizeToZoom(gridSize))
+  };
+  const inputValues = draft && displayed[draft.field] === draft.original
+    ? { ...displayed, [draft.field]: draft.value }
+    : displayed;
 
   const handleUnitChange = (newUnit) => {
-    if (newUnit === unit) return;
-
+    setDraft(null);
     setUnit(newUnit);
-    
-    // Update input values for display
-    if (newUnit === 'imperial') {
-      setInputValues({
-        width: metersToFeet(dimensions.width),
-        height: metersToFeet(dimensions.height),
-        zoom: gridSizeToZoom(gridSize).toString()
-      });
-    } else {
-      setInputValues({
-        width: dimensions.width.toString(),
-        height: dimensions.height.toString(),
-        zoom: gridSizeToZoom(gridSize).toString()
-      });
-    }
   };
 
-  // Handle input changes
   const handleInputChange = (field, value) => {
-    setInputValues(prev => ({ ...prev, [field]: value }));
+    setDraft({ field, value, original: displayed[field] });
   };
 
-  // Handle input blur (when user finishes typing)
   const handleInputBlur = (field, value) => {
-    const numValue = parseFloat(value);
+    setDraft(null);
+    const number = parseFloat(value);
+    if (!Number.isFinite(number) || number <= 0) return;
 
-    if (field === 'width' || field === 'height') {
-      if (isNaN(numValue) || numValue <= 0) {
-        setInputValues(prev => ({
-          ...prev,
-          [field]: getDisplayedDimensionValue(field)
-        }));
-        return;
-      }
-
-      const metersValue = unit === 'imperial' ? feetToMeters(numValue) : numValue;
-      const clampedValue = Math.max(1, Math.min(50, Math.round(metersValue)));
-      const nextDimensions = {
-        ...dimensions,
-        [field]: clampedValue
-      };
-      const dimensionChangeAccepted = onDimensionChange(nextDimensions);
-      
-      const displayedValue = dimensionChangeAccepted === false ? dimensions[field] : clampedValue;
-      setInputValues(prev => ({
-        ...prev,
-        [field]: unit === 'imperial' ? metersToFeet(displayedValue) : displayedValue.toString()
-      }));
-    } else if (field === 'zoom') {
-      if (isNaN(numValue) || numValue <= 0) {
-        setInputValues(prev => ({
-          ...prev,
-          zoom: gridSizeToZoom(gridSize).toString()
-        }));
-        return;
-      }
-
-      const clampedZoomValue = Math.max(50, Math.min(250, Math.round(numValue)));
-      const clampedPixelValue = Math.max(20, Math.min(100, zoomToGridSize(clampedZoomValue)));
-      
-      onGridSizeChange(clampedPixelValue);
-      
-      setInputValues(prev => ({
-        ...prev,
-        zoom: gridSizeToZoom(clampedPixelValue).toString()
-      }));
+    if (field === 'zoom') {
+      onGridSizeChange(zoomToGridSize(Math.max(50, Math.min(250, Math.round(number)))));
+    } else {
+      const meters = unit === 'imperial' ? feetToMeters(number) : number;
+      onDimensionChange({ ...dimensions, [field]: Math.max(1, Math.min(50, Math.round(meters))) });
     }
   };
 
-  // Handle +/- buttons
   const adjustDimension = (type, delta) => {
     const newValue = Math.max(1, Math.min(50, dimensions[type] + delta));
-    const dimensionChangeAccepted = onDimensionChange({ ...dimensions, [type]: newValue });
-    
-    if (dimensionChangeAccepted === false) {
-      setInputValues(prev => ({
-        ...prev,
-        [type]: unit === 'imperial' ? metersToFeet(dimensions[type]) : dimensions[type].toString()
-      }));
-      return;
-    }
-
-    setInputValues(prev => ({
-      ...prev,
-      [type]: unit === 'imperial' ? metersToFeet(newValue) : newValue.toString()
-    }));
+    onDimensionChange({ ...dimensions, [type]: newValue });
   };
 
   const adjustGridSize = (delta) => {
-    const newSize = Math.max(20, Math.min(100, gridSize + delta));
-    onGridSizeChange(newSize);
-    
-    setInputValues(prev => ({
-      ...prev,
-      zoom: gridSizeToZoom(newSize).toString()
-    }));
+    onGridSizeChange(Math.max(20, Math.min(100, gridSize + delta)));
   };
 
   return (

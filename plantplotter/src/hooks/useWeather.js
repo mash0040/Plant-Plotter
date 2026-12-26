@@ -64,23 +64,7 @@ export const useWeather = () => {
   const [errorType, setErrorType] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
 
-  const fetchWeatherData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setErrorType(null);
-
-    let weatherLocation;
-
-    try {
-      weatherLocation = await resolveWeatherLocation();
-    } catch {
-      setWeatherData(null);
-      setError(LOCATION_ACCESS_ERROR_MESSAGE);
-      setErrorType('location');
-      setLoading(false);
-      return;
-    }
-
+  const fetchWeatherData = useCallback(() => resolveWeatherLocation().then(async weatherLocation => {
     try {
       // Open-Meteo API endpoint for current weather and hourly forecast
       const url = `https://api.open-meteo.com/v1/forecast?latitude=${weatherLocation.latitude}&longitude=${weatherLocation.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,relative_humidity_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&forecast_days=3`;
@@ -139,20 +123,27 @@ export const useWeather = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, () => {
+    setWeatherData(null);
+    setError(LOCATION_ACCESS_ERROR_MESSAGE);
+    setErrorType('location');
+    setLoading(false);
+  }), []);
 
-  // Fetch weather data on component mount and set up refresh interval
+  const refreshWeather = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    setErrorType(null);
+    return fetchWeatherData();
+  }, [fetchWeatherData]);
+
   useEffect(() => {
     fetchWeatherData();
     
     // Refresh every 10 minutes
-    const interval = setInterval(fetchWeatherData, 10 * 60 * 1000);
-    
+    const interval = setInterval(refreshWeather, 10 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [fetchWeatherData]);
-
-  // Manual refresh function
-  const refreshWeather = useCallback(() => fetchWeatherData(), [fetchWeatherData]);
+  }, [fetchWeatherData, refreshWeather]);
 
   return {
     weatherData,

@@ -38,6 +38,31 @@ const submitForm = async (user) => {
 };
 
 describe('GardenForm validation', () => {
+  it('preserves a draft until cancelled and initializes a fresh form on reopen or record change', async () => {
+    const user = userEvent.setup();
+    const props = { onSave: vi.fn(), onClose: vi.fn() };
+    const garden = { id: 1, name: 'Patio', width: 8, height: 6 };
+    const form = (record, open = true) => <GardenForm {...props} isOpen={open} garden={record} />;
+    const { rerender } = render(form(garden));
+    const name = () => screen.getByPlaceholderText('Enter garden name');
+    expect(name()).toHaveValue('Patio');
+    await user.clear(name());
+    rerender(form({ ...garden }));
+    expect(name()).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /update garden/i }));
+    expect(await screen.findByText('Garden name is required.')).toBeVisible();
+    expect(props.onSave).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(props.onClose).toHaveBeenCalledOnce();
+    rerender(form(garden, false));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    rerender(form(garden));
+    expect(name()).toHaveValue('Patio');
+    expect(screen.queryByText('Garden name is required.')).not.toBeInTheDocument();
+    rerender(form({ ...garden, id: 2, name: 'Balcony' }));
+    expect(name()).toHaveValue('Balcony');
+  });
+
   it.each(['client', 'server'])('preserves a new field focus before delayed %s validation focus', async source => {
     const frames = [];
     vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => {

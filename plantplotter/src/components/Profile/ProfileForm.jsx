@@ -9,9 +9,8 @@ export default function ProfileForm() {
   const { user, updateProfile, deleteAccount, loading } = useAuth();
   const isProtectedDemo = user?.isProtectedDemo === true;
   
-  const [formData, setFormData] = useState({
-    username: ''
-  });
+  const [draft, setDraft] = useState(null);
+  const username = draft && draft.user === user ? draft.username : user?.username || '';
   
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
@@ -23,15 +22,6 @@ export default function ProfileForm() {
   const [deleteError, setDeleteError] = useState('');
   const deletionPendingRef = useRef(false);
   const messageRef = useRef(null);
-
-  // Update form data when user data changes
-  useEffect(() => {
-    if (user) {
-      setFormData({
-        username: user.username || ''
-      });
-    }
-  }, [user]);
 
   useEffect(() => {
     if (!message.text || !messageRef.current) return;
@@ -45,7 +35,7 @@ export default function ProfileForm() {
   const validateForm = () => {
     const newErrors = {};
 
-    const displayNameError = validateDisplayName(formData.username);
+    const displayNameError = validateDisplayName(username);
     if (displayNameError) newErrors.username = displayNameError;
     
     setErrors(newErrors);
@@ -66,7 +56,7 @@ export default function ProfileForm() {
     
     try {
       await updateProfile({
-        username: formData.username.trim()
+        username: username.trim()
       });
       setMessage({ type: 'success', text: 'Profile updated.' });
       
@@ -89,7 +79,7 @@ export default function ProfileForm() {
   };
 
   const handleInputChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
+    setDraft({ user, username: value });
     // Clear error when user starts typing
     if (errors[field]) {
       setErrors(prev => ({ ...prev, [field]: '' }));
@@ -177,7 +167,7 @@ export default function ProfileForm() {
             <input
               id="profile-display-name"
               type="text"
-              value={formData.username}
+              value={username}
               onChange={(e) => handleInputChange('username', e.target.value)}
               className={`w-full pl-10 pr-4 py-3 border rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent transition-all ${
                 errors.username

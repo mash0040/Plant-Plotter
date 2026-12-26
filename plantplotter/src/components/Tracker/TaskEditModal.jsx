@@ -11,7 +11,13 @@ const GENERAL_GARDEN_TASK_VALUE = '__whole_garden__';
 // Keep in sync with the task API; native maxlength counts UTF-16 code units.
 const TASK_NOTES_MAX_LENGTH = 2000;
 
-export default function TaskEditModal({ 
+export default function TaskEditModal(props) {
+  if (!props.isOpen) return null;
+  const key = props.task?.id ?? `new-${props.selectedGarden?.id ?? props.gardens?.[0]?.id ?? ''}`;
+  return <TaskEditor key={key} {...props} />;
+}
+
+function TaskEditor({
   isOpen, 
   onClose, 
   task, 
@@ -23,20 +29,6 @@ export default function TaskEditModal({
   isPlantLibraryLoading = false,
   plantLibraryError = ''
 }) {
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    garden_id: '',
-    due_date: '',
-    priority: 'medium',
-    plant_name: '',
-    task_type: 'water',
-    status: 'pending',
-    estimated_duration: '',
-    recurring_pattern: 'none',
-    notes: ''
-  });
-  
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState('');
@@ -94,6 +86,32 @@ export default function TaskEditModal({
     return status;
   };
 
+  const [formData, setFormData] = useState(() => task ? {
+      title: task.title || '',
+      description: task.description || '',
+      garden_id: task.garden_id || task.gardenId || (gardens.length > 0 ? gardens[0].id : ''),
+      due_date: task.due_date ? getDateKey(task.due_date) : '',
+      priority: task.priority || 'medium',
+      plant_name: task.plant_name || task.plant || '',
+      task_type: task.task_type ?? task.taskType ?? 'maintenance',
+      status: getBackendSafeStatus(task.status) || 'pending',
+      estimated_duration: task.estimated_duration || '',
+      recurring_pattern: normalizeTaskRecurrence(task).recurringPattern,
+      notes: task.notes || ''
+  } : {
+      title: '',
+      description: '',
+      garden_id: currentGarden?.id || (gardens.length > 0 ? gardens[0].id : ''),
+      due_date: getTodayDateKey(),
+      priority: 'medium',
+      plant_name: '',
+      task_type: 'water',
+      status: 'pending',
+      estimated_duration: '',
+      recurring_pattern: 'none',
+      notes: ''
+  });
+
   const getGeneratedTitle = (taskType, plantName) => {
     const taskTypeOption = taskTypeOptions.find(option => option.value === taskType);
     const descriptionSummary = formData.description.trim().replace(/\s+/g, ' ').slice(0, 60);
@@ -143,44 +161,6 @@ export default function TaskEditModal({
   const displayedError = error || (isPlantingTask && !isPreservingSavedPlant ? plantLibraryError : '');
   const notesError = formData.notes.length > TASK_NOTES_MAX_LENGTH
     ? 'Notes must be 2,000 characters or fewer.' : '';
-
-  // Load task data when modal opens
-  useEffect(() => {
-    if (isOpen && task) {
-      setFormData({
-        title: task.title || '',
-        description: task.description || '',
-        garden_id: task.garden_id || task.gardenId || (gardens.length > 0 ? gardens[0].id : ''),
-        due_date: task.due_date ? getDateKey(task.due_date) : '',
-        priority: task.priority || 'medium',
-        plant_name: task.plant_name || task.plant || '',
-        task_type: task.task_type ?? task.taskType ?? 'maintenance',
-        status: getBackendSafeStatus(task.status) || 'pending',
-        estimated_duration: task.estimated_duration || '',
-        recurring_pattern: normalizeTaskRecurrence(task).recurringPattern,
-        notes: task.notes || ''
-      });
-      setError('');
-      setShowDeleteConfirm(false);
-    } else if (isOpen && !task) {
-      // New task
-      setFormData({
-        title: '',
-        description: '',
-        garden_id: currentGarden?.id || (gardens.length > 0 ? gardens[0].id : ''),
-        due_date: getTodayDateKey(),
-        priority: 'medium',
-        plant_name: '',
-        task_type: 'water',
-        status: 'pending',
-        estimated_duration: '',
-        recurring_pattern: 'none',
-        notes: ''
-      });
-      setError('');
-      setShowDeleteConfirm(false);
-    }
-  }, [isOpen, task, gardens, currentGarden]);
 
   useEffect(() => {
     if (displayedError && errorRef.current) {

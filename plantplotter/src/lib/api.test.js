@@ -300,6 +300,26 @@ describe('apiClient error handling', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
+  it('ignores a stale 401 cancelled while reading the response body', async () => {
+    const controller = new AbortController();
+    const expired = vi.fn();
+    window.addEventListener('plantplotter:auth-expired', expired);
+    try {
+      localStorage.setItem('gardens', '[]');
+      const response = createJsonResponse({ status: 401 });
+      response.json.mockImplementation(async () => {
+        controller.abort();
+        throw controller.signal.reason;
+      });
+      fetch.mockResolvedValue(response);
+      await expect(apiClient.getProfile({ signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(expired).not.toHaveBeenCalled();
+      expect(localStorage.getItem('gardens')).toBe('[]');
+    } finally {
+      window.removeEventListener('plantplotter:auth-expired', expired);
+    }
+  });
+
   it('keeps login 401 responses as invalid-credentials errors', async () => {
     localStorage.setItem('token', 'existing-token');
 

@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useEffectEvent, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragOverlay, MouseSensor, TouchSensor} from '@dnd-kit/core';
@@ -103,6 +103,23 @@ function GardenPlannerPageContent() {
   // Helper function to convert pixels to grid units
   const pixelsToGrid = (pixels) => Math.round(pixels / gridSize);
   
+  const getBestPlantCategory = (plant) => {
+    const existingCategory = plant?.category || plant?.plant_category || plant?.type;
+    if (existingCategory && existingCategory.toLowerCase?.() !== 'other') {
+      return existingCategory;
+    }
+
+    const plantId = plant?.plantId || plant?.plant_id || plant?.id?.replace?.('plant-', '');
+    const plantName = plant?.name?.toLowerCase?.().trim();
+    const availablePlantData = [...libraryPlants, ...(PLANT_LIBRARY || [])];
+    const libraryPlant = availablePlantData.find((libraryItem) => (
+      libraryItem.id === plantId ||
+      libraryItem.name?.toLowerCase?.().trim() === plantName
+    ));
+
+    return libraryPlant?.category || libraryPlant?.type || existingCategory || null;
+  };
+
   // Helper function to convert grid units to pixels
   const gridToPixels = (gridUnits) => gridUnits * gridSize;
 
@@ -176,8 +193,26 @@ function GardenPlannerPageContent() {
     return null;
   }, [activeId, placedPlants, libraryPlants]);
 
-  // Load garden data using apiClient
+  // Read zoom and library data at response time without reloading an edited layout.
+  const restorePlants = useEffectEvent((items) => {
+    setPlacedPlants((items || []).map(item => ({
+      id: `plant-${item.id ?? crypto.randomUUID()}`,
+      plantId: item.plantId,
+      name: item.name,
+      emoji: item.emoji,
+      size: item.size,
+      category: getBestPlantCategory(item),
+      // Convert grid positions to pixel positions
+      x: gridToPixels(item.xPosition || 0),
+      y: gridToPixels(item.yPosition || 0),
+      plantedDate: item.plantedDate ? new Date(item.plantedDate) : null,
+      notes: item.notes || '',
+      isFromLibrary: false
+    })));
+  });
+
   useEffect(() => {
+    let active = true;
     const loadGarden = async () => {
       if (!gardenId) return;
       
@@ -186,6 +221,7 @@ function GardenPlannerPageContent() {
       try {
         setPlannerLoadError('');
         const garden = await apiClient.getGarden(gardenId);
+        if (!active) return;
         
         if (!garden) {
           setPlannerLoadError('Garden not found.');
@@ -206,42 +242,25 @@ function GardenPlannerPageContent() {
           height: gardenHeight
         });
         
-        // Convert planted items from storage format to planner format
-        if (garden.plantedItems && garden.plantedItems.length > 0) {
-          const convertedPlants = garden.plantedItems.map(item => ({
-            id: `plant-${item.id ?? crypto.randomUUID()}`,
-            plantId: item.plantId,
-            name: item.name,
-            emoji: item.emoji,
-            size: item.size,
-            category: getBestPlantCategory(item),
-            // Convert grid positions to pixel positions
-            x: gridToPixels(item.xPosition || 0),
-            y: gridToPixels(item.yPosition || 0),
-            plantedDate: item.plantedDate ? new Date(item.plantedDate) : null,
-            notes: item.notes || '',
-            isFromLibrary: false
-          }));
-          setPlacedPlants(convertedPlants);
-        } else {
-          setPlacedPlants([]);
-        }
-        
+        restorePlants(garden.plantedItems);
         setHasUnsavedChanges(false);
       } catch (error) {
+        if (!active) return;
         console.error('Failed to load garden:', error);
         setPlannerLoadError(getActionErrorMessage(error, 'This garden could not be loaded.', 'Try again.'));
         setCurrentGarden(null);
         setPlacedPlants([]);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
     loadGarden();
-  }, [gardenId, router, plannerLoadRetryKey]);
+    return () => { active = false; };
+  }, [gardenId, plannerLoadRetryKey]);
 
   useEffect(() => {
+    let active = true;
     const loadGardenSummaries = async () => {
       if (gardenId) return;
 
@@ -250,8 +269,10 @@ function GardenPlannerPageContent() {
 
       try {
         const summaries = await apiClient.getGardenSummaries();
+        if (!active) return;
         setPlannerGardenSummaries(Array.isArray(summaries) ? summaries : []);
       } catch (error) {
+        if (!active) return;
         console.error('Failed to load garden summaries for planner:', error);
         if (isAuthenticationError(error)) {
           return;
@@ -259,11 +280,12 @@ function GardenPlannerPageContent() {
         setGardenSummaryError(getActionErrorMessage(error, 'Your gardens could not be loaded.', 'Try again.'));
         setPlannerGardenSummaries([]);
       } finally {
-        setIsLoadingGardenSummaries(false);
+        if (active) setIsLoadingGardenSummaries(false);
       }
     };
 
     loadGardenSummaries();
+    return () => { active = false; };
   }, [gardenId, gardenSummaryRetryKey]);
 
   // Enhanced bounds checking
@@ -720,23 +742,6 @@ function GardenPlannerPageContent() {
       ? 'bg-red-600 text-white'
       : 'bg-green-100 text-green-900';
 
-  const getBestPlantCategory = (plant) => {
-    const existingCategory = plant?.category || plant?.plant_category || plant?.type;
-    if (existingCategory && existingCategory.toLowerCase?.() !== 'other') {
-      return existingCategory;
-    }
-
-    const plantId = plant?.plantId || plant?.plant_id || plant?.id?.replace?.('plant-', '');
-    const plantName = plant?.name?.toLowerCase?.().trim();
-    const availablePlantData = [...libraryPlants, ...(PLANT_LIBRARY || [])];
-    const libraryPlant = availablePlantData.find((libraryItem) => (
-      libraryItem.id === plantId ||
-      libraryItem.name?.toLowerCase?.().trim() === plantName
-    ));
-
-    return libraryPlant?.category || libraryPlant?.type || existingCategory || null;
-  };
-
   // Load garden using apiClient
   const handleLoadGarden = async (gardenData) => {
     if (!gardenData) {
@@ -890,7 +895,7 @@ function GardenPlannerPageContent() {
     return () => mediaQuery.removeEventListener('change', updateMotionPreference);
   }, []);
 
-  if (loading) {
+  if (gardenId && loading) {
     return (
       <div className="flex h-screen bg-gray-50 items-center justify-center">
         <div className="text-center">
@@ -901,7 +906,7 @@ function GardenPlannerPageContent() {
     );
   }
 
-  if (plannerLoadError) {
+  if (gardenId && plannerLoadError) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-emerald-50 via-green-50 to-lime-50 flex items-center justify-center px-4">
         <div className="w-full max-w-md rounded-2xl border border-green-100 bg-white/90 p-4 shadow-xl sm:p-6">
