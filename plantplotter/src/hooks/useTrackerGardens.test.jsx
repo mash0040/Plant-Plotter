@@ -23,6 +23,23 @@ beforeEach(() => {
 });
 
 describe('useTrackerGardens', () => {
+  it('clears the load error during retry and waits for its result', async () => {
+    const feedback = createFeedback();
+    let finish;
+    apiClient.getGardenSummaries.mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useTrackerGardens(feedback));
+    expect(result.current.isLoadingGardens).toBe(true);
+    await waitFor(() => expect(result.current.gardenLoadError).toBeTruthy());
+    expect(result.current.isLoadingGardens).toBe(false);
+    act(() => { result.current.loadGardens(); });
+    expect(result.current.gardenLoadError).toBe('');
+    expect(result.current.isLoadingGardens).toBe(true);
+    await act(async () => finish([{ id: 7, name: 'Recovered' }]));
+    expect(result.current.isLoadingGardens).toBe(false);
+    expect(result.current.selectedGarden.id).toBe(7);
+  });
+
   it('selects the newly created garden and preserves subsequent manual selection', async () => {
     const gardens = [{ id: 3, name: 'Old garden' }, { id: 42, name: 'New garden' }];
     apiClient.getGardenSummaries.mockResolvedValue(gardens);

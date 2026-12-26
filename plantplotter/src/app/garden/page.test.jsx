@@ -7,11 +7,15 @@ import GardenPlannerPage from './page';
 
 const { router } = vi.hoisted(() => ({ router: { push: vi.fn() } }));
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => new URLSearchParams('id=4'),
+  useSearchParams: () => new URLSearchParams({ id: router.gardenId }),
   useRouter: () => router
 }));
 vi.mock('@/components/ProtectedRoute', () => ({ default: ({ children }) => children }));
-vi.mock('@/components/Garden/PlantLibrary', () => ({ default: () => null }));
+vi.mock('@/components/Garden/PlantLibrary', () => ({
+  default: ({ onPlantsLoaded }) => (
+    <button onClick={() => onPlantsLoaded([{ id: 'mint', category: 'herbs' }])}>Refresh library</button>
+  )
+}));
 vi.mock('@/components/Garden/GardenCanvas', () => ({
   default: ({ placedPlants, onPlantRemove }) => (
     <div>{placedPlants.map(plant => (
@@ -20,7 +24,7 @@ vi.mock('@/components/Garden/GardenCanvas', () => ({
   )
 }));
 vi.mock('@/lib/api', () => ({ default: {
-  getGarden: vi.fn(), savePlanner: vi.fn(), updateGarden: vi.fn(), saveGardenPlantedItems: vi.fn()
+  getGardenSummaries: vi.fn(), getGarden: vi.fn(), savePlanner: vi.fn(), updateGarden: vi.fn(), saveGardenPlantedItems: vi.fn()
 } }));
 
 const garden = { id: 4, name: 'Herbs', description: 'Kitchen herbs', width: 10, height: 8,
@@ -32,6 +36,7 @@ const garden = { id: 4, name: 'Herbs', description: 'Kitchen herbs', width: 10, 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  router.gardenId = '4';
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   apiClient.getGarden.mockResolvedValue(structuredClone(garden));
@@ -45,6 +50,42 @@ const editPlanner = async user => {
   await user.click(screen.getByRole('button', { name: 'Increase garden width' }));
   await user.click(screen.getByRole('button', { name: 'Remove Mint' }));
 };
+
+it('keeps unsaved edits through zoom, a library update and a parent rerender', async () => {
+  const user = userEvent.setup();
+  const { rerender } = render(<GardenPlannerPage />);
+  await user.click(await screen.findByRole('button', { name: 'Remove Mint' }));
+  await user.click(screen.getByRole('button', { name: 'Increase garden width' }));
+  await user.click(screen.getByRole('button', { name: 'Zoom in' }));
+  await user.click(screen.getByRole('button', { name: 'Refresh library' }));
+  rerender(<GardenPlannerPage />);
+  expect(apiClient.getGarden).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('Garden width')).toHaveValue(11);
+  expect(screen.queryByText('Remove Mint')).not.toBeInTheDocument();
+  expect(screen.getByText('Unsaved')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Save garden' }));
+  expect(apiClient.savePlanner).toHaveBeenCalledWith(4, expect.objectContaining({ width: 11 }),
+    [expect.objectContaining({ plant_id: 'basil', x_position: 2, y_position: 3 })]);
+});
+
+it('keeps the latest garden after A to B to A with late success and failure', async () => {
+  let finishFirst, failSecond;
+  apiClient.getGarden
+    .mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }))
+    .mockReturnValueOnce(new Promise((_, reject) => { failSecond = reject; }));
+  const { rerender } = render(<GardenPlannerPage />);
+  router.gardenId = '5';
+  rerender(<GardenPlannerPage />);
+  router.gardenId = '4';
+  rerender(<GardenPlannerPage />);
+  await screen.findByText('Remove Mint');
+  await act(async () => finishFirst({ ...garden, width: 29, plantedItems: [] }));
+  await act(async () => failSecond(new Error('Previous selection')));
+  expect(apiClient.getGarden.mock.calls.map(([id]) => String(id))).toEqual(['4', '5', '4']);
+  expect(screen.getByLabelText('Garden width')).toHaveValue(10);
+  expect(screen.getByText('Remove Mint')).toBeVisible();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
 
 it('saves changed dimensions and plants together and only reports success after completion', async () => {
   const user = userEvent.setup();
@@ -98,4 +139,30 @@ it('keeps failed edits and failure feedback for an explicit retry', async () => 
   expect(apiClient.savePlanner.mock.calls[1]).toEqual(apiClient.savePlanner.mock.calls[0]);
   expect(apiClient.updateGarden).not.toHaveBeenCalled();
   expect(apiClient.saveGardenPlantedItems).not.toHaveBeenCalled();
+});
+
+it('shows the chooser when leaving a pending garden and ignores late summaries on return', async () => {
+  let finishGarden, finishSummaries;
+  apiClient.getGarden.mockReturnValueOnce(new Promise(resolve => { finishGarden = resolve; }));
+  apiClient.getGardenSummaries
+    .mockReturnValueOnce(new Promise(resolve => { finishSummaries = resolve; }))
+    .mockResolvedValueOnce([{ ...garden, name: 'Current list' }]);
+  const { rerender } = render(<GardenPlannerPage />);
+  expect(screen.getByText('Loading garden...')).toBeVisible();
+  router.gardenId = '';
+  rerender(<GardenPlannerPage />);
+  expect(screen.getByText('Loading your gardens...')).toBeVisible();
+  router.gardenId = '4';
+  rerender(<GardenPlannerPage />);
+  await screen.findByText('Remove Mint');
+  router.gardenId = '';
+  rerender(<GardenPlannerPage />);
+  await screen.findByText('Current list');
+  await act(async () => {
+    finishGarden(null);
+    finishSummaries([{ ...garden, name: 'Previous list' }]);
+  });
+  expect(screen.getByText('Current list')).toBeVisible();
+  expect(screen.queryByText('Previous list')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });

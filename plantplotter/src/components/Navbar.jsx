@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, useEffect } from 'react';
+import useHydrated from '@/hooks/useHydrated';
 import { Menu, X, LogOut, User } from 'lucide-react';
 import Image from 'next/image';
 import { useAuth } from '@/hooks/useAuth';
@@ -22,7 +23,7 @@ export default function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useHydrated();
   const [showUserMenu, setShowUserMenu] = useState(false);
   
   // Use the auth hook
@@ -34,10 +35,6 @@ export default function Navbar() {
     // Priority: username > name > email (fallback)
     return user.username || user.name || user.email || 'User';
   };
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Close user menu when clicking outside
   useEffect(() => {

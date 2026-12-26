@@ -20,13 +20,11 @@ export default function GardenCanvas({
   });
   const viewportRef = useRef(null);
   const canvasRef = useRef(null);
-  const [highlightedRow, setHighlightedRow] = useState(null);
+  const [expiredRow, setExpiredRow] = useState(null);
+  const highlightedRow = rowReveal?.plants.length && rowReveal !== expiredRow ? rowReveal : null;
 
   useEffect(() => {
-    if (!rowReveal?.plants.length) {
-      setHighlightedRow(null);
-      return;
-    }
+    if (!rowReveal?.plants.length) return;
     const viewport = viewportRef.current;
     const canvas = canvasRef.current;
     const revealGridSize = rowReveal.gridSize;
@@ -41,8 +39,7 @@ export default function GardenCanvas({
       { left: viewportRect.left, top: viewportRect.top, width: viewport.clientWidth, height: viewport.clientHeight },
       canvas.getBoundingClientRect(), bounds, viewport.scrollLeft, viewport.scrollTop
     ));
-    setHighlightedRow(rowReveal);
-    const timer = window.setTimeout(() => setHighlightedRow(null), 2400);
+    const timer = window.setTimeout(() => setExpiredRow(rowReveal), 2400);
     return () => window.clearTimeout(timer);
   }, [rowReveal]);
 

@@ -22,13 +22,10 @@ export default function useTrackerGardens({ showError, showWarning, clearFeedbac
   const gardensScope = useTrackerRequestScope('gardens');
   const plantsScope = useTrackerRequestScope(selectedGarden?.id);
 
-  const loadGardens = useCallback(async () => {
+  const requestGardens = useCallback(() => {
     if (!gardensScope.isActive()) return;
     const isCurrentRequest = gardensScope.startRequest();
-    try {
-      setIsLoadingGardens(true);
-      setGardenLoadError('');
-      const gardenSummaries = await apiClient.getGardenSummaries();
+    return apiClient.getGardenSummaries().then(gardenSummaries => {
       if (!isCurrentRequest()) return;
       const trackerGardens = normalizeTrackerGardens(gardenSummaries);
 
@@ -38,7 +35,7 @@ export default function useTrackerGardens({ showError, showWarning, clearFeedbac
         || trackerGardens[0] || null);
       setGardenLoadError('');
       clearFeedback('gardens-load');
-    } catch (error) {
+    }).catch(error => {
       if (!isCurrentRequest()) return;
       console.error('Failed to load gardens from API:', error);
       if (isAuthenticationError(error)) {
@@ -75,10 +72,17 @@ export default function useTrackerGardens({ showError, showWarning, clearFeedbac
         setGardenLoadError(errorMessage);
         clearFeedback('gardens-load');
       }
-    } finally {
+    }).finally(() => {
       if (isCurrentRequest()) setIsLoadingGardens(false);
-    }
+    });
   }, [clearFeedback, gardensScope, initialGardenId, showWarning]);
+
+  const loadGardens = useCallback(() => {
+    if (!gardensScope.isActive()) return;
+    setIsLoadingGardens(true);
+    setGardenLoadError('');
+    return requestGardens();
+  }, [gardensScope, requestGardens]);
 
   const loadSelectedGardenPlants = useCallback(async () => {
     if (!selectedGarden || selectedGarden.hasLoadedPlants || !plantsScope.isActive()) return;
@@ -119,8 +123,8 @@ export default function useTrackerGardens({ showError, showWarning, clearFeedbac
   }, [clearFeedback, plantsScope]);
 
   useEffect(() => {
-    loadGardens();
-  }, [loadGardens]);
+    requestGardens();
+  }, [requestGardens]);
 
   return {
     gardens,

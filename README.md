@@ -30,7 +30,7 @@ Plant Plotter began as a client-focused final group project. After the initial d
 
 | Layer | Technology | Deployment target |
 | --- | --- | --- |
-| Frontend | Next.js 15, React 19, Tailwind CSS | Vercel |
+| Frontend | Next.js 16, React 19, Tailwind CSS | Vercel |
 | API | Node.js, Express, JWT sessions in httpOnly cookies, bcrypt | Render |
 | Database | PostgreSQL | Neon (preferred) |
 

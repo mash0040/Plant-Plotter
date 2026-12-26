@@ -204,12 +204,8 @@ export default function PlantLibrary({
     });
   };
 
-  const loadPlants = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      
-      const plantLibrary = await apiClient.getPlantLibrary();
+  const loadPlants = () => {
+    return apiClient.getPlantLibrary().then(plantLibrary => {
       
       if (!Array.isArray(plantLibrary)) {
         throw new Error('Plant library response is not an array');
@@ -264,7 +260,7 @@ export default function PlantLibrary({
       
       return transformedPlants;
       
-    } catch (err) {
+    }).catch(err => {
       console.error('Failed to load plant library:', err);
       setError(getActionErrorMessage(
         err,
@@ -326,9 +322,9 @@ export default function PlantLibrary({
       setPlants(fallbackPlants);
       
       return fallbackPlants;
-    } finally {
+    }).finally(() => {
       setLoading(false);
-    }
+    });
   };
 
   useEffect(() => {
@@ -535,7 +531,11 @@ export default function PlantLibrary({
             <p className="text-red-600 text-sm mb-4 px-2">{error}</p>
             <button
               type="button"
-              onClick={loadPlants}
+              onClick={() => {
+                setLoading(true);
+                setError(null);
+                loadPlants();
+              }}
               className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:ring-offset-2"
             >
               Retry
@@ -734,8 +734,8 @@ export default function PlantLibrary({
                   <div className="text-xs text-gray-500 p-3 bg-white/50 rounded text-center">
                     No companion data found for your plants. This could mean:
                     <ul className="mt-2 text-left">
-                      <li>• Plant IDs don't match library entries</li>
-                      <li>• Plants don't have companion data</li>
+                      <li>• Plant IDs don&apos;t match library entries</li>
+                      <li>• Plants don&apos;t have companion data</li>
                       <li>• All companions are already planted</li>
                     </ul>
                   </div>

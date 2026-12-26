@@ -178,6 +178,8 @@ class ApiClient {
         // and don't trigger the session-expired flow.
         const isAuthEntryEndpoint = endpoint.startsWith('/auth/login') || endpoint.startsWith('/auth/register');
 
+        // A cancelled response must not expire a newer session.
+        config.signal?.throwIfAborted();
         const apiError = this.buildApiError(response, errorData);
 
         if (response.status === 401 && !isAuthEntryEndpoint && !suppressAuthExpired) {

@@ -1,9 +1,10 @@
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AuthProvider, SESSION_EXPIRED_FLAG, useAuth } from './useAuth';
 import AuthForm from '@/components/Login/AuthForm';
 
-const api = vi.hoisted(() => ({ getProfile: vi.fn(), login: vi.fn(), register: vi.fn(), verifySignup: vi.fn(), clearLegacyAuthStorage: vi.fn(), clearUserSessionStorage: vi.fn() }));
+const api = vi.hoisted(() => ({ getProfile: vi.fn(), login: vi.fn(), logout: vi.fn(), register: vi.fn(), verifySignup: vi.fn(), clearLegacyAuthStorage: vi.fn(), clearUserSessionStorage: vi.fn() }));
 const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 vi.mock('@/lib/api', () => ({ default: api }));
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
@@ -11,6 +12,8 @@ const pending = { attemptId: 'test', revision: 1, email: 'gardener@example.com' 
 function Consumer() {
   const auth = useAuth();
   return <><p>{auth.loading ? 'Loading' : auth.isAuthenticated ? auth.user.username : 'Anonymous'}</p>
+    <button onClick={() => auth.refreshProfile()}>Refresh</button>
+    <button onClick={() => auth.logout().catch(() => {})}>Logout</button>
     <button onClick={() => auth.register('Gardener', pending.email, 'ValidPass123')}>Register</button>
     <button onClick={() => auth.verifySignup(pending, '123456')}>Verify</button></>;
 }
@@ -50,6 +53,56 @@ it('preserves session-expired notification and navigation for an established ses
   expect(screen.getByText('Anonymous')).toBeInTheDocument();
   expect(sessionStorage.getItem(SESSION_EXPIRED_FLAG)).toBe('1');
   expect(router.replace).toHaveBeenCalledExactlyOnceWith('/login');
+});
+
+it('consumes an established session notice once, even under Strict Mode', async () => {
+  api.getProfile.mockResolvedValue(gardener);
+  const { rerender } = render(<AuthProvider><Consumer /></AuthProvider>);
+  await screen.findByText('Gardener');
+  act(() => window.dispatchEvent(new Event('plantplotter:auth-expired')));
+  const login = <AuthProvider><StrictMode><AuthForm /></StrictMode></AuthProvider>;
+  rerender(login);
+  const notice = 'Your session expired. Please sign in again.';
+  expect(screen.getByText(notice)).toBeVisible();
+  expect(sessionStorage.getItem(SESSION_EXPIRED_FLAG)).toBeNull();
+  rerender(<AuthProvider><Consumer /></AuthProvider>);
+  rerender(login);
+  expect(screen.queryByText(notice)).not.toBeInTheDocument();
+});
+
+it.each(['startup', 'refresh', 'expired refresh'])('ignores a late %s after logout', async kind => {
+  const request = deferred();
+  if (kind !== 'startup') api.getProfile.mockResolvedValueOnce(gardener);
+  api.getProfile.mockReturnValueOnce(request.promise);
+  api.logout.mockResolvedValue({});
+  render(<AuthProvider><Consumer /></AuthProvider>);
+  if (kind !== 'startup') {
+    await screen.findByText('Gardener');
+    fireEvent.click(screen.getByText('Refresh'));
+  }
+  const { signal } = api.getProfile.mock.calls.at(-1)[0];
+  expect(screen.getByText('Loading')).toBeVisible();
+  fireEvent.click(screen.getByText('Logout'));
+  await screen.findByText('Anonymous');
+  expect(signal.aborted).toBe(true);
+  await act(async () => {
+    if (kind === 'expired refresh') request.reject({ status: 401, code: 'TOKEN_EXPIRED' });
+    else request.resolve(gardener);
+  });
+  expect(screen.getByText('Anonymous')).toBeVisible();
+  expect(sessionStorage.getItem(SESSION_EXPIRED_FLAG)).toBeNull();
+  expect(router.replace).not.toHaveBeenCalled();
+});
+
+it('keeps the established session when logout fails', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  api.getProfile.mockResolvedValue(gardener);
+  api.logout.mockRejectedValue(new Error('Offline'));
+  render(<AuthProvider><Consumer /></AuthProvider>);
+  await screen.findByText('Gardener');
+  await act(async () => fireEvent.click(screen.getByText('Logout')));
+  expect(api.logout).toHaveBeenCalledOnce();
+  expect(screen.getByText('Gardener')).toBeVisible();
 });
 
 it.each([

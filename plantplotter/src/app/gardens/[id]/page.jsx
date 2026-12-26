@@ -928,7 +928,7 @@ function GardenDetailPageContent() {
                     <h3 className="text-lg font-semibold text-gray-800">Companion Planting Guide</h3>
                     <p className="text-sm text-gray-600 mt-1">Plants that work well with your current garden</p>
                     <p className="text-xs text-gray-500 mt-1">
-                      Suggestions are based on the app's companion planting dataset.
+                      Suggestions are based on the app&apos;s companion planting dataset.
                     </p>
                   </div>
                 </div>

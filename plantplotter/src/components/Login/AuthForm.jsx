@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
+import useHydrated from '@/hooks/useHydrated';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Mail, Lock, Eye, EyeOff, AlertCircle, User, Info } from 'lucide-react';
@@ -11,12 +12,26 @@ import { validateDisplayName, DISPLAY_NAME_RULES_HINT } from '@/lib/displayNameV
 
 const EMPTY_FORM = { name: '', email: '', password: '', confirmPassword: '' };
 
-export default function AuthForm({ initialMode = 'login', onPending, onInteraction }) {
+function readSessionNotice() {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(SESSION_EXPIRED_FLAG)
+      ? 'Your session expired. Please sign in again.'
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export default function AuthForm({ initialMode = 'login', ...props }) {
+  const mode = initialMode === 'register' ? 'register' : 'login';
+  return <AuthFields key={mode} mode={mode} {...props} />;
+}
+
+function AuthFields({ mode, onPending, onInteraction }) {
   const router = useRouter();
   const { login, register, clearError } = useAuth();
 
-  const mode = initialMode === 'register' ? 'register' : 'login';
-  const previousModeRef = useRef(mode);
+  const hydrated = useHydrated();
   const [formData, setFormData] = useState(EMPTY_FORM);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -24,7 +39,7 @@ export default function AuthForm({ initialMode = 'login', onPending, onInteracti
   const submitting = useRef(false);
   const [localError, setLocalError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
-  const [sessionNotice, setSessionNotice] = useState('');
+  const [sessionNotice, setSessionNotice] = useState(readSessionNotice);
   const formRef = useRef(null);
   const fieldToFocus = useRef(null);
 
@@ -38,33 +53,19 @@ export default function AuthForm({ initialMode = 'login', onPending, onInteracti
   // One-time session-expired notice: only shown when the user lost an active
   // session (set by AuthProvider). Manual nav to /login should never see this.
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const flag = window.sessionStorage.getItem(SESSION_EXPIRED_FLAG);
-      if (flag) {
-        setSessionNotice('Your session expired. Please sign in again.');
+    if (sessionNotice) {
+      try {
         window.sessionStorage.removeItem(SESSION_EXPIRED_FLAG);
+      } catch {
+        // Storage can be unavailable.
       }
-    } catch (storageError) {
-      // ignore
     }
+  }, [sessionNotice]);
+
+  useEffect(() => {
     // Always clear any sticky context error when arriving on the form fresh.
     if (clearError) clearError();
   }, [clearError]);
-
-  useEffect(() => {
-    // Initial state is already empty. Do not erase early input/autofill when
-    // this form mounts after the pending-signup lookup finishes.
-    if (previousModeRef.current === mode) return;
-    previousModeRef.current = mode;
-    setFormData(EMPTY_FORM);
-    setFieldErrors({});
-    fieldToFocus.current = null;
-    setLocalError('');
-    setSessionNotice('');
-    setShowPassword(false);
-    setShowConfirmPassword(false);
-  }, [mode]);
 
   const handleInputChange = (field, value) => {
     onInteraction?.();
@@ -167,7 +168,7 @@ export default function AuthForm({ initialMode = 'login', onPending, onInteracti
 
   return (
     <div className="space-y-6">
-      {sessionNotice && !displayError && (
+      {hydrated && sessionNotice && !displayError && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-center gap-2">
           <Info className="w-4 h-4 text-amber-600 flex-shrink-0" />
           <p className="text-amber-800 text-sm">{sessionNotice}</p>

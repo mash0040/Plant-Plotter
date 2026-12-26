@@ -7,40 +7,39 @@ import ConfirmationModal from '@/components/ConfirmationModal';
 import useAccessibleDialog from '@/hooks/useAccessibleDialog';
 import { getActionErrorMessage } from '@/lib/apiErrors';
 
-export default function LoadGardenModel({ isOpen, onClose, onLoad }) {
+export default function LoadGardenModel({ isOpen, ...props }) {
+  return isOpen ? <LoadGardenDialog {...props} /> : null;
+}
+
+function LoadGardenDialog({ onClose, onLoad }) {
   const [gardens, setGardens] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [gardenPendingDelete, setGardenPendingDelete] = useState(null);
   const [deleteError, setDeleteError] = useState('');
   const [loadError, setLoadError] = useState('');
   const { dialogProps, titleId } = useAccessibleDialog({
-    isOpen,
+    isOpen: true,
     onClose
   });
 
-  useEffect(() => {
-    if (isOpen) {
-      loadGardens();
-    }
-  }, [isOpen]);
-
-  const loadGardens = async () => {
-    setLoading(true);
-    try {
-      setLoadError('');
-      const userGardens = await apiClient.getGardens();
+  const loadGardens = () => {
+    return apiClient.getGardens().then(userGardens => {
       setGardens(userGardens);
-    } catch (error) {
+    }).catch(error => {
       console.error('Failed to load gardens:', error);
       setLoadError(getActionErrorMessage(
         error,
         'Your gardens could not be loaded.',
         'Check your connection and try again.'
       ));
-    } finally {
+    }).finally(() => {
       setLoading(false);
-    }
+    });
   };
+
+  useEffect(() => {
+    loadGardens();
+  }, []);
 
   const handleLoad = async (garden) => {
     try {
@@ -103,8 +102,6 @@ export default function LoadGardenModel({ isOpen, onClose, onLoad }) {
       setDeleteError(getActionErrorMessage(error, 'This garden could not be deleted.', 'It remains in your gardens.'));
     }
   };
-
-  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-3 sm:p-4">

@@ -25,9 +25,14 @@ const getGardenFormData = (gardenData) => ({
   status: gardenData.status || 'Planning'
 });
 
-export default function GardenForm({ garden, onSave, onClose, isOpen }) {
+export default function GardenForm(props) {
+  if (!props.isOpen) return null;
+  return <GardenEditor key={props.garden?.id ?? 'new'} {...props} />;
+}
+
+function GardenEditor({ garden, onSave, onClose, isOpen }) {
   const [unit, setUnit] = useState('metric'); // 'metric' or 'imperial'
-  const [formData, setFormData] = useState(getDefaultFormData);
+  const [formData, setFormData] = useState(() => garden ? getGardenFormData(garden) : getDefaultFormData());
 
   const [isLoading, setIsLoading] = useState(false);
   const [validationErrors, setValidationErrors] = useState({});
@@ -233,23 +238,6 @@ export default function GardenForm({ garden, onSave, onClose, isOpen }) {
       };
     });
   };
-
-  // Update form data when garden prop changes
-  useEffect(() => {
-    if (!isOpen) return;
-
-    setUnit('metric');
-    setValidationErrors({});
-    setTouchedFields({});
-    setFormError('');
-    setIsLoading(false);
-
-    if (garden) {
-      setFormData(getGardenFormData(garden));
-    } else {
-      setFormData(getDefaultFormData());
-    }
-  }, [garden, isOpen]);
 
   useEffect(() => {
     if (!formError || !formErrorRef.current) return;

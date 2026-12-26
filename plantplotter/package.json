@@ -3,13 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=20 <23"
+    "node": ">=20.9.0 <23"
   },
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "next lint",
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
+    "start": "node scripts/start-standalone.cjs",
+    "lint": "eslint src",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -21,14 +21,13 @@
     "@dnd-kit/utilities": "^3.2.2",
     "fabric": "^6.6.7",
     "lucide-react": "^0.511.0",
-    "next": "^15.4.5",
+    "next": "16.5.3",
     "react": "^19.0.0",
     "react-calendar": "^6.0.0",
     "react-dom": "^19.0.0",
     "styled-components": "^6.1.18"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^3",
     "@tailwindcss/postcss": "^4.1.8",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
@@ -37,7 +36,7 @@
     "autoprefixer": "^10.4.21",
     "babel-plugin-styled-components": "^2.1.4",
     "eslint": "^9",
-    "eslint-config-next": "15.3.2",
+    "eslint-config-next": "16.5.3",
     "jsdom": "^29.1.1",
     "postcss": "^8.5.4",
     "tailwindcss": "^4.1.8",

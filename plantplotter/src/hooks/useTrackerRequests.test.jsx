@@ -160,7 +160,7 @@ describe.each(resources)('tracker $name requests', resource => {
     expect(result.current.feedback).toBeNull();
   });
 
-  it('ignores a response from an earlier visit to the same garden', async () => {
+  it.each(['success', 'failure'])('ignores a late %s from an earlier visit to the same garden', async outcome => {
     const oldRequest = deferred();
     apiClient[resource.method].mockImplementationOnce(() => oldRequest.promise);
     const { result } = renderHook(useTracker);
@@ -169,7 +169,10 @@ describe.each(resources)('tracker $name requests', resource => {
     await waitFor(() => expect(resource.read(result.current).map(item => item.id)).toEqual([2]));
     await selectGarden(result, 1);
     await waitFor(() => expect(resource.read(result.current).map(item => item.id)).toEqual([1]));
-    await act(async () => oldRequest.resolve(resource.response(99)));
+    await act(async () => {
+      if (outcome === 'success') oldRequest.resolve(resource.response(99));
+      else oldRequest.reject(new Error('Previous visit failed'));
+    });
 
     expect(resource.read(result.current).map(item => item.id)).toEqual([1]);
     expect(result.current.feedback).toBeNull();
